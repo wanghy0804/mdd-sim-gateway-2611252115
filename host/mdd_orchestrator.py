@@ -53,11 +53,9 @@ def load_yaml_text(text: str) -> dict:
 # 0x8C7B (35963) is vpcd's own default port, which the distribution package hands to its
 # "Virtual PCD" reader. Two pcscd readers cannot listen on one port, so sharing that base
 # made the modem readers and the packaged reader fight over it — directory order decided
-# who won and the loser never bound at all. Stay off it, and below the ephemeral range so
-# an outbound socket cannot squat a slot either.
+# who won and the loser never bound at all. Keep new bases aligned and away from that port.
 BASE_VPCD_PORT = 0x3C00
 VPCD_PORT_STRIDE = 0x100
-VPCD_PORT_SLOTS = 64
 # Slots the upstream libifdvpcd is compiled for (--enable-vpcdslots, default 2). Assumed when
 # the installer has not recorded a rebuilt driver, because asking for slots the driver does not
 # have is what leaves a bridge thread dialling a socket that never appears.
@@ -2178,7 +2176,7 @@ class Orchestrator:
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "mdd-sim-gateway/1"})
                 with urllib.request.urlopen(req, timeout=20) as response:
-                    body = response.read(8 * 1024 * 1024)
+                    body = response.read()
                 cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 cache.write_bytes(body)
                 os.chmod(cache, 0o600)
@@ -2206,10 +2204,12 @@ class Orchestrator:
         """Register one loopback-only Xray endpoint and return its sing-box detour."""
         if runtime_id not in self._xray_ports:
             # Stable allocation with collision probing. Ports never leave loopback.
-            port = 24000 + int(hashlib.sha256(runtime_id.encode()).hexdigest()[:6], 16) % 1000
+            preferred = 24000 + int(hashlib.sha256(runtime_id.encode()).hexdigest()[:6], 16) % 1000
             used = set(self._xray_ports.values())
-            while port in used:
-                port = 24000 + ((port - 23999) % 1000)
+            port = next((candidate for low, high in ((preferred, 65536), (1, preferred))
+                         for candidate in range(low, high) if candidate not in used), None)
+            if port is None:
+                raise RuntimeError("no free Xray port within 1-65535")
             self._xray_ports[runtime_id] = port
             inbound_tag, outbound_tag = f"in-{slug(runtime_id)}", f"out-{slug(runtime_id)}"
             self._xray_inbounds.append({"listen": "127.0.0.1", "port": port,
@@ -2306,7 +2306,7 @@ class Orchestrator:
                     matches.sort(key=lambda n: str(n.get("name", "")))
                     member_tags = []
                     member_names = {}
-                    for index, node in enumerate(matches[:32]):
+                    for index, node in enumerate(matches):
                         member_tag = f"{tag}-{index}"
                         if node_needs_xray(node):
                             self._xray_countries.add(country)
@@ -3242,7 +3242,8 @@ class Orchestrator:
                                  in self._bridge_failures.items() if device_id in live_ids}
         self.forget_absent_modem_failures(live_ids)
         old = read_json(self.hw_state_path).get("assignments") or {}
-        ports = [BASE_VPCD_PORT + i * VPCD_PORT_STRIDE for i in range(VPCD_PORT_SLOTS)]
+        ports = list(range(BASE_VPCD_PORT, 65536 - VPCD_CHANNEL_CAPACITY + 1, VPCD_PORT_STRIDE))
+        ports += list(range(VPCD_PORT_STRIDE, BASE_VPCD_PORT, VPCD_PORT_STRIDE))
         # A port saved by a release that started at vpcd's own default is migrated here:
         # keeping it would leave that modem fighting the packaged "Virtual PCD" reader.
         used = {int(v.get("base_port")) for k, v in old.items()
@@ -3252,7 +3253,9 @@ class Orchestrator:
             saved = old.get(modem["id"]) or {}
             base = int(saved.get("base_port") or 0)
             if base not in ports:
-                base = next(port for port in ports if port not in used)
+                base = next((port for port in ports if port not in used), None)
+                if base is None:
+                    raise RuntimeError("no free VPCD port block within 1-65535")
             used.add(base); assignments[modem["id"]] = {**modem, "base_port": base}
         # Never ask for more slots than the installed driver was compiled with: the count is a
         # build-time constant, and a slot with no socket behind it leaves a bridge thread

@@ -146,23 +146,21 @@ class VoicemailStoreTests(unittest.TestCase):
         self.store_patch.stop()
         self.temp.cleanup()
 
-    def test_recordings_are_bounded_by_count(self):
-        # messages/calls grow forever and are trimmed by hand; audio cannot afford that on the
-        # SD card an appliance boots from.
-        for i in range(store.VOICEMAIL_KEEP_PER_LINE + 3):
+    def test_recordings_are_kept_beyond_the_old_count_limit(self):
+        for i in range(40):
             _, evicted = store.add_voicemail("1", "+1", f"voicemail/{i}.wav", 10, 1000,
                                              ts=1000 + i)
-        self.assertEqual(len(store.list_voicemails("1", limit=999)),
-                         store.VOICEMAIL_KEEP_PER_LINE)
-        self.assertEqual(evicted, ["voicemail/2.wav"])
+            self.assertEqual(evicted, [])
+        self.assertEqual(len(store.list_voicemails("1")), 40)
 
-    def test_recordings_are_bounded_by_total_size(self):
+
+    def test_recordings_are_kept_beyond_the_old_byte_limit(self):
         big = 100 * 1024 * 1024
         for i in range(4):
             _, evicted = store.add_voicemail("1", "+1", f"voicemail/{i}.wav", 60, big,
                                              ts=2000 + i)
-        self.assertEqual(len(store.list_voicemails("1")), 2)
-        self.assertTrue(evicted)
+        self.assertEqual(len(store.list_voicemails("1")), 4)
+        self.assertEqual(evicted, [])
 
     def test_a_recording_finds_the_call_it_was_left_after(self):
         store.add_call("1", "in", "+447700900321", status="missed")

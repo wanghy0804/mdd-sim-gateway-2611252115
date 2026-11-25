@@ -171,7 +171,7 @@ SWU_EGRESS_PROXY = os.environ.get("SWU_EGRESS_PROXY", "").strip()
 #     the route-cached PMTU, so a WireGuard/1280 (or any constrained) hop on the HOST outside the
 #     container — common when bypassing carrier IP restrictions — is picked up via PMTU discovery.
 # Env knobs:
-#   SWU_TUN_MTU     fixed ipsec0 MTU (default 1280; supported range 1280-1500)
+#   SWU_TUN_MTU     fixed ipsec0 MTU (default 1280; supported range 68-65535)
 #   SWU_OUTER_MTU   override the sensed outer path MTU (0 = autodetect via route + egress NIC)
 #   SWU_MTU_MARGIN  extra bytes shaved off the fragmentation threshold (default 0)
 #   SWU_INNER_FRAG  1 = swu fragments oversized inner packets (default 1)
@@ -182,7 +182,7 @@ try:
     SWU_TUN_MTU_ENV = int(os.environ.get("SWU_TUN_MTU", "") or DEFAULT_TUN_MTU)
 except ValueError:
     SWU_TUN_MTU_ENV = DEFAULT_TUN_MTU
-if not DEFAULT_TUN_MTU <= SWU_TUN_MTU_ENV <= 1500:
+if not 68 <= SWU_TUN_MTU_ENV <= 65535:
     SWU_TUN_MTU_ENV = DEFAULT_TUN_MTU
 SWU_OUTER_MTU_ENV = int(os.environ.get("SWU_OUTER_MTU", "0") or 0)
 SWU_MTU_MARGIN    = int(os.environ.get("SWU_MTU_MARGIN", "0") or 0)

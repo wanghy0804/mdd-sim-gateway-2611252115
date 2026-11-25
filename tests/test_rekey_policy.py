@@ -318,7 +318,7 @@ class IkeRekeyConfigTests(unittest.TestCase):
         self.assertEqual(self._render({"ike_rekey_minutes": -5})["ike_rekey_minutes"], 0)
         self.assertEqual(
             self._render({"ike_rekey_minutes": "junk"})["ike_rekey_minutes"], 150)
-        self.assertEqual(self._render({"ike_rekey_minutes": 99999})["ike_rekey_minutes"], 1440)
+        self.assertEqual(self._render({"ike_rekey_minutes": 99999})["ike_rekey_minutes"], 99999)
 
     def test_render_writes_the_ike_rekey_env(self):
         root = Path(__file__).resolve().parent.parent

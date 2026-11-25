@@ -39,18 +39,10 @@ import csv
 import io
 import quopri
 import re
+import sys
 
 import phonenumbers
 from phonenumbers.phonenumberutil import ValidationResult
-
-NAME_MAX = 128
-LABEL_MAX = 32
-NUMBER_MAX = 40
-NOTE_MAX = 512
-# An address book this size is already far beyond what a gateway with five lines needs, and the
-# limit is what stops one import from filling the database.
-MAX_CONTACTS_PER_OWNER = 5000
-MAX_NUMBERS_PER_CONTACT = 20
 
 
 def digits_of(number: str) -> str:
@@ -106,12 +98,12 @@ def number_keys(number: str, regions=()) -> dict[str, str]:
 
 
 def clean_number(number: str) -> str:
-    """A number as it will be stored and shown: trimmed, length-bounded, otherwise untouched."""
-    return str(number or "").strip()[:NUMBER_MAX]
+    """A number as it will be stored and shown: trimmed, otherwise untouched."""
+    return str(number or "").strip()
 
 
 def clean_name(name: str) -> str:
-    return str(name or "").strip()[:NAME_MAX]
+    return str(name or "").strip()
 
 
 class ContactError(ValueError):
@@ -119,11 +111,11 @@ class ContactError(ValueError):
 
 
 def normalize_contact(contact: dict) -> dict:
-    """Bound and tidy one contact, refusing the two things that make an entry meaningless."""
+    """Tidy one contact, refusing the two things that make an entry meaningless."""
     name = clean_name(contact.get("name"))
     numbers = []
     seen: set[str] = set()
-    for item in (contact.get("numbers") or [])[:MAX_NUMBERS_PER_CONTACT]:
+    for item in (contact.get("numbers") or []):
         if isinstance(item, str):
             item = {"number": item}
         number = clean_number((item or {}).get("number"))
@@ -134,7 +126,7 @@ def normalize_contact(contact: dict) -> dict:
         if number in seen:
             continue
         seen.add(number)
-        numbers.append({"label": str((item or {}).get("label") or "").strip()[:LABEL_MAX],
+        numbers.append({"label": str((item or {}).get("label") or "").strip(),
                         "number": number})
     if not name and numbers:
         name = numbers[0]["number"]
@@ -143,8 +135,8 @@ def normalize_contact(contact: dict) -> dict:
     if not numbers:
         raise ContactError("a contact needs at least one number")
     return {"name": name,
-            "company": str(contact.get("company") or "").strip()[:NAME_MAX],
-            "note": str(contact.get("note") or "").strip()[:NOTE_MAX],
+            "company": str(contact.get("company") or "").strip(),
+            "note": str(contact.get("note") or "").strip(),
             "numbers": numbers}
 
 
@@ -245,14 +237,14 @@ def _type_label(parameters: list[str]) -> str:
             word = word.strip()
             if (word.upper() not in ("PREF", "VOICE", "INTERNET", "TEL", "QUOTED-PRINTABLE", "")
                     and not word.isdigit()):
-                return word[:LABEL_MAX]
+                return word
     return ""
 
 
 def _group_label(value: str) -> str:
     label = _unescape(value).strip()
     apple = _APPLE_LABEL.match(label)
-    return (apple.group(1) if apple else label)[:LABEL_MAX]
+    return (apple.group(1) if apple else label)
 
 
 def parse_vcard(text: str) -> tuple[list[dict], list[str]]:
@@ -387,10 +379,10 @@ def parse_csv(text: str) -> tuple[list[dict], list[str]]:
     Consecutive rows with the same name, company and note are one contact's numbers. Rows
     further apart are separate contacts even under one name -- two people may share it.
     """
+    csv.field_size_limit(sys.maxsize)
     try:
         rows = list(csv.reader(io.StringIO(str(text or ""))))
     except csv.Error as exc:
-        # A field past the csv module's limit (128 KB), or a stray NUL: not an address book.
         raise ContactError(f"the file cannot be read as CSV ({exc})") from None
     if not rows:
         return [], []

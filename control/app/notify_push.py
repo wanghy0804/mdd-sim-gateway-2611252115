@@ -89,10 +89,8 @@ _TOKEN = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 _HISTORY_LOCK = threading.RLock()
 _PENDING: dict[str, dict] = {}
 # Telegram message id of a delivered incoming-SMS notification -> the line and peer it came
-# from. Kept in memory only for notification formatting and deduplication
-# and bounded: a stale mapping just means the operator has to use /sms explicitly.
+# from. Kept in memory only for notification formatting and deduplication.
 _REPLY_TARGETS: "collections.OrderedDict[int, dict]" = collections.OrderedDict()
-_REPLY_TARGET_LIMIT = 200
 
 
 def _history_path() -> str:
@@ -112,12 +110,13 @@ def _record_delivery(record: dict) -> None:
         handle.write(json.dumps(safe, ensure_ascii=False) + "\n")
 
 
-def delivery_status(limit: int = 100) -> dict:
-    limit = max(1, min(500, int(limit)))
+def delivery_status(limit: int | None = None) -> dict:
     rows = []
     try:
         with _HISTORY_LOCK, open(_history_path(), encoding="utf-8") as handle:
-            rows = [json.loads(line) for line in handle if line.strip()][-limit:]
+            rows = [json.loads(line) for line in handle if line.strip()]
+            if limit is not None:
+                rows = rows[-max(1, int(limit)):]
     except (OSError, ValueError):
         rows = []
     with _HISTORY_LOCK:
@@ -338,7 +337,6 @@ _MESSAGE_TEMPLATE_FIELDS = {
     "event", "instance", "sim_name", "iccid", "msisdn", "from", "text",
     "title", "content",
 }
-_MAX_MESSAGE_TEMPLATE_LENGTH = 4000
 NOTIFICATION_EVENTS = {
     EV_INCOMING_SMS, EV_INCOMING_CALL, EV_HOST_ALERT, EV_NUMBER_CHANGED,
     EV_LINE_UNRECOVERABLE, EV_LINE_OFFLINE, EV_LINE_RECOVERED, EV_KEEPALIVE_RESULT,
@@ -362,8 +360,6 @@ def _validate_message_template(value: Any) -> str:
     if not isinstance(value, str):
         raise ValueError("notification message template must be text")
     text = value
-    if len(text) > _MAX_MESSAGE_TEMPLATE_LENGTH:
-        raise ValueError("notification message template is too long")
     unknown = sorted(set(_TOKEN.findall(text)) - _MESSAGE_TEMPLATE_FIELDS)
     if unknown:
         raise ValueError(f"unknown notification template field: {unknown[0]}")
@@ -735,8 +731,6 @@ def remember_reply_target(message_id, payload: dict) -> None:
         return
     with _HISTORY_LOCK:
         _REPLY_TARGETS[key] = {"instance": instance, "peer": peer}
-        while len(_REPLY_TARGETS) > _REPLY_TARGET_LIMIT:
-            _REPLY_TARGETS.popitem(last=False)
 
 
 def reply_target(message_id) -> dict | None:

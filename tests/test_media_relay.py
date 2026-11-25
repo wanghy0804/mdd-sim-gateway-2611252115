@@ -162,6 +162,8 @@ class MediaRelayTests(unittest.TestCase):
         self.assertEqual([line for line in lines if line.startswith("allowed-peer-ip")],
                          ["allowed-peer-ip=172.30.0.2-172.30.255.254"])
         self.assertIn("static-auth-secret=s3cret", lines)
+        for quota in ("user-quota=0", "total-quota=0", "max-bps=0"):
+            self.assertIn(quota, lines)
         self.assertFalse(any(line.startswith(("relay-ip", "listening-ip")) for line in lines))
 
     def test_credentials_follow_the_turn_rest_scheme(self):

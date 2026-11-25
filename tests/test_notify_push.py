@@ -28,6 +28,26 @@ from control.app.notify_push import (
 
 
 class NotificationChannelTests(unittest.TestCase):
+    def test_delivery_history_can_return_more_than_five_hundred_rows(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"MDD_DATA": temp}):
+            for index in range(600):
+                notify_push._record_delivery({"id": str(index), "status": "delivered"})
+            history = delivery_status(600)["history"]
+            self.assertEqual(len(delivery_status()["history"]), 600)
+        self.assertEqual(len(history), 600)
+        self.assertEqual((history[0]["id"], history[-1]["id"]), ("599", "0"))
+
+    def test_long_templates_and_old_reply_targets_are_preserved(self):
+        content = "x" * 6000
+        notify_push.validate_message_templates({"message_templates": {EV_INCOMING_SMS: {
+            "content": content,
+        }}})
+        with patch.dict(notify_push._REPLY_TARGETS, clear=True):
+            for index in range(300):
+                notify_push.remember_reply_target(index, {
+                    "event": EV_INCOMING_SMS, "instance": "1", "from": "+15550000"})
+            self.assertEqual(notify_push.reply_target(0)["instance"], "1")
+
     def test_message_templates_are_scoped_to_one_event(self):
         sms = build_payload(EV_INCOMING_SMS, {"id": 1, "name": "UK SIM"}, "+44700", "hello")
         cfg = {"message_templates": {EV_INCOMING_SMS: {

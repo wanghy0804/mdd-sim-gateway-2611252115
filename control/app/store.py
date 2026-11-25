@@ -856,9 +856,9 @@ def add_binary_sms(instance: str, peer: str, ts: int | None = None, *,
             "udh_hex": udh_hex, "tpdu_hex": tpdu_hex, "body_hex": body_hex}
 
 
-def list_binary_sms(instance: str | None = None, limit: int = 200) -> list[dict]:
+def list_binary_sms(instance: str | None = None, limit: int | None = None) -> list[dict]:
     """Filed payloads, newest first."""
-    limit = max(1, min(int(limit), 1000))
+    limit = -1 if limit is None else max(1, int(limit))
     with _lock, _conn() as c:
         if instance is None:
             rows = c.execute("SELECT * FROM binary_sms ORDER BY ts DESC, id DESC LIMIT ?",
@@ -1531,18 +1531,9 @@ def claim_keepalive_run(instance: str, slot: str, ts: int | None = None) -> bool
     return True
 
 
-VOICEMAIL_KEEP_PER_LINE = 30
-VOICEMAIL_KEEP_BYTES = 200 * 1024 * 1024
-
-
 def add_voicemail(instance: str, peer: str, path: str, duration_seconds: int,
                   size_bytes: int, ts: int | None = None) -> tuple[dict, list[str]]:
-    """Store one recording and report which files fell out of the retention window.
-
-    messages/calls grow without bound and are only ever trimmed by hand; audio cannot afford
-    that on an SD card, so this bounds itself at insert time the way allowance_queries does.
-    Deleting the files is the caller's job — the store does not touch the filesystem.
-    """
+    """Store a recording until its owner explicitly deletes it."""
     stamp = int(ts if ts is not None else time.time())
     with _lock, _conn() as c:
         cur = c.execute(
@@ -1551,27 +1542,15 @@ def add_voicemail(instance: str, peer: str, path: str, duration_seconds: int,
             (str(instance), str(peer or ""), stamp, int(duration_seconds), str(path),
              int(size_bytes)))
         vid = int(cur.lastrowid)
-        rows = [dict(r) for r in c.execute(
-            "SELECT id,path,size_bytes FROM voicemails WHERE instance=? ORDER BY ts DESC,id DESC",
-            (str(instance),))]
-        evicted, running = [], 0
-        for index, row in enumerate(rows):
-            running += int(row["size_bytes"] or 0)
-            if index >= VOICEMAIL_KEEP_PER_LINE or running > VOICEMAIL_KEEP_BYTES:
-                evicted.append(row)
-        if evicted:
-            c.execute(
-                f"DELETE FROM voicemails WHERE id IN ({_placeholders(len(evicted))})",
-                [row["id"] for row in evicted])
         record = dict(c.execute("SELECT * FROM voicemails WHERE id=?", (vid,)).fetchone())
-    return record, [str(row["path"]) for row in evicted]
+    return record, []
 
 
-def list_voicemails(instance: str, limit: int = 100) -> list[dict]:
+def list_voicemails(instance: str, limit: int | None = None) -> list[dict]:
     with _lock, _conn() as c:
         rows = c.execute("SELECT * FROM voicemails WHERE instance=? "
                          "ORDER BY ts DESC, id DESC LIMIT ?",
-                         (str(instance), int(limit))).fetchall()
+                         (str(instance), (-1 if limit is None else int(limit)))).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -2298,11 +2277,11 @@ def list_threads(instance: str) -> list:
     return [dict(r) for r in rows]
 
 
-def list_messages(instance: str, peer: str, limit: int = 200) -> list:
+def list_messages(instance: str, peer: str, limit: int | None = None) -> list:
     with _lock, _conn() as c:
         rows = c.execute(
             "SELECT * FROM messages WHERE instance=? AND peer=? ORDER BY ts ASC LIMIT ?",
-            (str(instance), peer, limit),
+            (str(instance), peer, -1 if limit is None else int(limit)),
         ).fetchall()
         return _with_mms(c, [dict(r) for r in rows])
 
@@ -2505,11 +2484,11 @@ def update_last_call(instance: str, direction: str, peer: str | None, status: st
 
 
 
-def list_calls(instance: str, limit: int = 100) -> list:
+def list_calls(instance: str, limit: int | None = None) -> list:
     with _lock, _conn() as c:
         rows = c.execute(
             "SELECT * FROM calls WHERE instance=? ORDER BY start_ts DESC LIMIT ?",
-            (str(instance), limit),
+            (str(instance), -1 if limit is None else int(limit)),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -2737,7 +2716,7 @@ def _contacts_by_key(c, owner: int, keys, region: str | None, extra: str = "",
     return c.execute(sql, args).fetchall()
 
 
-def contacts_list(owner: int, query: str = "", limit: int = 1000, regions=()) -> list[dict]:
+def contacts_list(owner: int, query: str = "", limit: int | None = None, regions=()) -> list[dict]:
     """The owner's contacts, optionally narrowed by name, company or number.
 
     `regions` lets a search typed in national form -- "07700 900123" -- reach a contact stored
@@ -2747,7 +2726,7 @@ def contacts_list(owner: int, query: str = "", limit: int = 1000, regions=()) ->
     with _lock, _conn() as c:
         if not text:
             rows = c.execute("SELECT * FROM contacts WHERE owner=? ORDER BY name COLLATE NOCASE, id "
-                             "LIMIT ?", (int(owner), int(limit))).fetchall()
+                             "LIMIT ?", (int(owner), (-1 if limit is None else int(limit)))).fetchall()
             return _contact_docs(c, rows)
         like = f"%{text}%"
         digits = contacts_format.digits_of(text)
@@ -2757,7 +2736,7 @@ def contacts_list(owner: int, query: str = "", limit: int = 1000, regions=()) ->
             "WHERE contacts.owner=? AND (contacts.name LIKE ? OR contacts.company LIKE ? "
             "   OR contact_numbers.number LIKE ? OR (?<>'' AND contact_numbers.match_key LIKE ?)) "
             "ORDER BY contacts.name COLLATE NOCASE, contacts.id LIMIT ?",
-            (int(owner), like, like, like, digits, f"%{digits}", int(limit))).fetchall()
+            (int(owner), like, like, like, digits, f"%{digits}", (-1 if limit is None else int(limit)))).fetchall()
         # A search that looks like a number is also tried the way an arriving number is, so a
         # national spelling finds an international one; a fragment such as "900123" is found by
         # the suffix match above.
@@ -2770,7 +2749,7 @@ def contacts_list(owner: int, query: str = "", limit: int = 1000, regions=()) ->
                     seen.add(int(row["id"]))
                     rows.append(row)
             rows.sort(key=lambda r: (str(r["name"]).casefold(), int(r["id"])))
-            rows = rows[:int(limit)]
+            rows = rows[:limit]
         return _contact_docs(c, rows)
 
 
@@ -2823,10 +2802,6 @@ def contact_create(owner: int, contact: dict, regions=()) -> dict:
     clean = contacts_format.normalize_contact(contact)
     now = int(time.time())
     with _lock, _conn() as c:
-        count = int(c.execute("SELECT COUNT(*) FROM contacts WHERE owner=?",
-                              (int(owner),)).fetchone()[0])
-        if count >= contacts_format.MAX_CONTACTS_PER_OWNER:
-            raise contacts_format.ContactError("this address book is full")
         cur = c.execute("INSERT INTO contacts(owner,name,company,note,created_ts,updated_ts) "
                         "VALUES(?,?,?,?,?,?)",
                         (int(owner), clean["name"], clean["company"], clean["note"], now, now))
@@ -2929,8 +2904,6 @@ def contacts_import(owner: int, incoming, regions=()) -> dict:
     added = skipped = 0
     now = int(time.time())
     with _lock, _conn() as c:
-        count = int(c.execute("SELECT COUNT(*) FROM contacts WHERE owner=?",
-                              (int(owner),)).fetchone()[0])
         for contact in incoming:
             clean = contacts_format.normalize_contact(contact)
             rows = c.execute("SELECT * FROM contacts WHERE owner=? AND name=?",
@@ -2938,13 +2911,10 @@ def contacts_import(owner: int, incoming, regions=()) -> dict:
             if any(_contact_shape(doc) == _contact_shape(clean) for doc in _contact_docs(c, rows)):
                 skipped += 1
                 continue
-            if count >= contacts_format.MAX_CONTACTS_PER_OWNER:
-                raise contacts_format.ContactError("this address book is full")
             cur = c.execute("INSERT INTO contacts(owner,name,company,note,created_ts,updated_ts) "
                             "VALUES(?,?,?,?,?,?)",
                             (int(owner), clean["name"], clean["company"], clean["note"], now, now))
             _write_numbers(c, int(cur.lastrowid), clean["numbers"], regions)
-            count += 1
             added += 1
     return {"added": added, "skipped": skipped}
 

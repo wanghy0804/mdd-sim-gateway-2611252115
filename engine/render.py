@@ -202,9 +202,6 @@ def imeisv_from_imei(imei, imeisv="", svn="00"):
 
 
 DEFAULT_USER_AGENT = "MDD-Sim-Gateway"
-MAX_USER_AGENT_LEN = 64
-
-
 def sanitize_user_agent(value):
     """Return a single-line SIP User-Agent, or '' meaning "use DEFAULT_USER_AGENT".
 
@@ -215,10 +212,9 @@ def sanitize_user_agent(value):
     """
     cleaned = "".join(ch if " " <= ch <= "~" and ch != ";" else " "
                       for ch in str(value or ""))
-    return " ".join(cleaned.split())[:MAX_USER_AGENT_LEN].strip()
+    return " ".join(cleaned.split()).strip()
 
 
-MAX_URI_PARAMS_LEN = 128
 _URI_PARAM = re.compile(r"[A-Za-z0-9._~+%:-]+(?:=[A-Za-z0-9._~+%:-]+)?")
 
 
@@ -231,7 +227,7 @@ def sanitize_uri_params(value):
     """
     parts = [part.strip() for part in str(value or "").split(";")]
     kept = [part for part in parts if part and _URI_PARAM.fullmatch(part)]
-    return ";".join(kept)[:MAX_URI_PARAMS_LEN].rstrip(";")
+    return ";".join(kept).rstrip(";")
 
 
 def build_context(cfg):
@@ -333,14 +329,14 @@ def build_context(cfg):
         # external address above, a TLS DNS name is invalid here.
         "ice_advertise_addr": sip.get("ice_advertise_address", ""),
         # Outbound ring timeout (s) for Dial() — see extensions.conf.j2. Default 35.
-        "ring_timeout": int(sip.get("ring_timeout", 35) or 35),
+        "ring_timeout": int(sip.get("ring_timeout") if sip.get("ring_timeout") not in (None, "") else 35),
         # Voicemail. Off by default: recording a caller is a decision the operator makes, not
         # a default the product makes for them. vm_ring_seconds replaces the inbound Dial()
         # timeout only while it is on, so turning it off restores the previous behaviour
         # exactly. See extensions.conf.j2 [volte_ims].
         "vm_enabled": bool(sip.get("vm_enabled", False)),
-        "vm_ring_seconds": int(sip.get("vm_ring_seconds", 25) or 25),
-        "vm_max_seconds": int(sip.get("vm_max_seconds", 120) or 120),
+        "vm_ring_seconds": int(sip.get("vm_ring_seconds") if sip.get("vm_ring_seconds") not in (None, "") else 25),
+        "vm_max_seconds": int(sip.get("vm_max_seconds") if sip.get("vm_max_seconds") not in (None, "") else 120),
         # The container's own RTP bind IP (docker-bridge private, e.g. 172.17.0.2). Used as the
         # LHS of rtp.conf [ice_host_candidates] to rewrite that unreachable host candidate to
         # the host LAN IP (advertise_addr) so a LAN WebRTC browser can reach our RTP.

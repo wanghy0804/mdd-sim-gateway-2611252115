@@ -231,8 +231,6 @@ def _size_problem(size: int, settings: dict) -> str | None:
 def _recipient_problem(recipients: list[str]) -> str | None:
     if not recipients:
         return "at least one recipient is required"
-    if len(recipients) > 20:
-        return "at most 20 recipients"
     bad = [r for r in recipients if not _RECIPIENT_RE.match(r)]
     if bad:
         return f"not a phone number or email address: {bad[0]}"

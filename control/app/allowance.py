@@ -8,8 +8,6 @@ from datetime import date, datetime
 from . import store
 
 QUERY_WINDOW_SECONDS = 120
-MAX_VALUE_LENGTH = 160
-MAX_QUERY_BODY_LENGTH = 500
 
 DEFAULT_RULES = {
     "ultramobile": {"carrier_label": "Ultra Mobile", "recipient": "6700", "body": "BAL"},
@@ -59,8 +57,6 @@ def validate_rule(recipient: object, body: object) -> tuple[str, str]:
         raise ValueError("recipient must be a service short code or international number")
     if not body:
         raise ValueError("query message body is required")
-    if len(body) > MAX_QUERY_BODY_LENGTH:
-        raise ValueError(f"query message body must be at most {MAX_QUERY_BODY_LENGTH} characters")
     return recipient, body
 
 
@@ -68,8 +64,6 @@ def clean_allowance(values: dict) -> dict:
     result = {}
     for key in store.ALLOWANCE_FIELDS:
         value = str(values.get(key) or "").strip()
-        if len(value) > MAX_VALUE_LENGTH:
-            raise ValueError(f"{key} must be at most {MAX_VALUE_LENGTH} characters")
         result[key] = value
     if result["activated_at"]:
         try:

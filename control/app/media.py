@@ -260,9 +260,9 @@ def render_config(secret: str, subnet: ipaddress.IPv4Network,
         "no-rfc5780",
         "no-software-attribute",
         "stale-nonce=600",
-        "user-quota=10",
-        "total-quota=50",
-        "max-bps=64000",
+        "user-quota=0",
+        "total-quota=0",
+        "max-bps=0",
         # Deny everything, then allow only the media network. allowed-peer-ip wins over
         # denied-peer-ip; the IPv6 range also covers IPv4-mapped addresses, a known bypass of
         # IPv4-only deny lists.

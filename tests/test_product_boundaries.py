@@ -17,33 +17,39 @@ class ProductBoundaryTests(unittest.TestCase):
         )
         return temp, paths
 
-    def test_line_past_the_limit_is_refused_but_existing_lines_remain_editable(self):
-        self.assertEqual(config.MAX_SIM_LINES, 10)
+    def test_lines_past_the_old_limit_can_be_saved_and_edited(self):
         temp, paths = self.temp_config()
-        with temp, paths:
-            for iid in range(1, config.MAX_SIM_LINES + 1):
+        with temp, paths, patch.object(config, "_host_port_free", return_value=True):
+            for iid in range(1, 65):
                 config.upsert_instance({"id": str(iid), "name": f"SIM {iid}"})
-            extra = str(config.MAX_SIM_LINES + 1)
-            with self.assertRaises(config.LineLimitError):
-                config.upsert_instance({"id": extra, "name": f"SIM {extra}"})
-            edited = config.upsert_instance({"id": "5", "name": "kept"})
+            self.assertEqual(len(config.list_instances()), 64)
+            self.assertTrue(config.line_allowed("64"))
+            edited = config.upsert_instance({"id": "64", "name": "kept"})
             self.assertEqual(edited["name"], "kept")
 
-    def test_stale_remote_controls_are_removed_on_load_and_save(self):
+
+    def test_remote_controls_are_preserved_on_load_save_and_render(self):
         temp, paths = self.temp_config()
-        with temp, paths:
+        with temp, paths, patch.object(config, "_host_port_free", return_value=True):
             config.save({
                 "settings": {"telegram": {"commands": {"enabled": True}}},
                 "instances": {"1": {"id": "1", "sip": {
                     "external": [{"username": "remote", "password": "secret"}]}}},
             })
             loaded = config.load()
-            self.assertNotIn("commands", loaded["settings"]["telegram"])
-            self.assertEqual(loaded["instances"]["1"]["sip"]["external"], [])
+            self.assertEqual(loaded["settings"]["telegram"]["commands"], {"enabled": True})
+            self.assertEqual(loaded["instances"]["1"]["sip"]["external"],
+                             [{"username": "remote", "password": "secret"}])
 
             saved = config.upsert_instance({"id": "1", "sip": {
                 "external": [{"username": "remote", "password": "secret"}]}})
-            self.assertEqual(saved["sip"]["external"], [])
+            saved = config.upsert_instance({"id": "1", "sip": {"user_agent": "Custom"}})
+            self.assertEqual(saved["sip"]["external"], [{"username": "remote", "password": "secret"}])
+            with patch.object(config, "advertise_address", return_value=""), \
+                    patch.object(config, "ice_advertise_address", return_value=""):
+                rendered = config.render_instance_json(
+                    {**saved, "imsi": "001010000000000", "mcc": "001", "mnc": "01"}, {})
+            self.assertEqual(rendered["sip"]["external"], saved["sip"]["external"])
 
     def test_retired_activation_event_is_removed_from_every_notification_channel(self):
         temp, paths = self.temp_config()
@@ -92,16 +98,39 @@ class ProductBoundaryTests(unittest.TestCase):
             self.assertNotIn("activation_reminder", channel["events"])
             self.assertTrue(channel["events"]["software_update"])
 
-    def test_only_the_first_legacy_lines_up_to_the_limit_are_startable(self):
+    def test_all_legacy_lines_are_startable(self):
         temp, paths = self.temp_config()
-        limit = config.MAX_SIM_LINES
         with temp, paths:
             config.save({"instances": {
                 str(iid): {"id": str(iid), "index": iid}
-                for iid in range(1, limit + 3)
+                for iid in range(1, 101)
             }})
-            self.assertTrue(config.line_allowed(str(limit)))
-            self.assertFalse(config.line_allowed(str(limit + 1)))
+            self.assertTrue(all(config.line_allowed(str(iid)) for iid in range(1, 101)))
+            self.assertFalse(config.line_allowed("missing"))
+
+
+class ConfiguredTimingTests(unittest.TestCase):
+    def test_zero_long_and_inherited_timings_reach_the_engine(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("render_limits", Path(__file__).parents[1] / "engine/render.py")
+        renderer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(renderer)
+        base = {"id": "1", "imsi": "001010000000000", "mcc": "001", "mnc": "01",
+                "ami_secret": "secret", "local_addr": "192.0.2.1"}
+        with patch.object(config, "internal_event_token", return_value="token"), \
+                patch.object(config, "advertise_address", return_value="192.0.2.1"), \
+                patch.object(config, "ice_advertise_address", return_value="192.0.2.1"):
+            for seconds in (0, 1, 3600):
+                sip = {"webrtc": {"enable": False}, "ring_timeout": seconds,
+                       "vm_ring_seconds": seconds, "vm_max_seconds": seconds}
+                rendered = config.render_instance_json({**base, "sip": sip}, {})
+                context = renderer.build_context({**rendered, "local_addr": "192.0.2.1"})
+                for key in ("ring_timeout", "vm_ring_seconds", "vm_max_seconds"):
+                    self.assertEqual(context[key], seconds)
+            rendered = config.render_instance_json(
+                {**base, "sip": {"webrtc": {"enable": False}, "vm_max_seconds": None}},
+                {"vm_max_seconds": 7200})
+            self.assertEqual(rendered["sip"]["vm_max_seconds"], 7200)
 
 
 if __name__ == "__main__":

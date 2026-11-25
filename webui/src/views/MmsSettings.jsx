@@ -58,7 +58,7 @@ export default function MmsSettings({ id, onClose, showToast }) {
         proxy: form.proxy,
         username: form.username,
         user_agent: form.user_agent,
-        max_size: Math.max(30, Number(form.max_size_kb) || 300) * 1024,
+        max_size: Math.max(1, Number(form.max_size_kb) || 300) * 1024,
       }
       if (form.clear_password) body.clear_password = true
       else if (form.password) body.password = form.password
@@ -133,7 +133,7 @@ export default function MmsSettings({ id, onClose, showToast }) {
             </label>
             <label style={{ display: 'block' }}>
               <div style={{ fontSize: 12, color: 'var(--text-mute)', marginBottom: 4 }}>{t('Size limit (KB)')}</div>
-              <input type="number" min={30} value={form.max_size_kb} onChange={setField('max_size_kb')} style={{ width: '100%' }} />
+              <input type="number" min={1} value={form.max_size_kb} onChange={setField('max_size_kb')} style={{ width: '100%' }} />
             </label>
             <label style={{ display: 'block' }}>
               <div style={{ fontSize: 12, color: 'var(--text-mute)', marginBottom: 4 }}>{t('User-Agent')}</div>

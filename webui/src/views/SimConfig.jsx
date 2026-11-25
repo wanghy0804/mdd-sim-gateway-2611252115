@@ -411,7 +411,7 @@ export default function SimConfig({ instances, selected, refresh, cards, setSele
             </Field>
           </div>
           <Field label={t('Device User-Agent (how the line identifies to the carrier)')}>
-            <input className="mono" maxLength={64} value={form.sip.user_agent || ''}
+            <input className="mono" value={form.sip.user_agent || ''}
               onChange={(e) => updSip({ user_agent: e.target.value })}
               placeholder="MDD-Sim-Gateway" />
             <div style={{ fontSize: 11, color: 'var(--text-mute)', marginTop: 2 }}>
@@ -438,7 +438,7 @@ export default function SimConfig({ instances, selected, refresh, cards, setSele
                 {t('Add parameters to the request URI of outgoing calls')}
               </label>
               {enabled && <Field label={t('Request URI parameters')}>
-                <input className="mono" maxLength={128}
+                <input className="mono"
                   value={form.sip.invite_uri_params ?? carrier.invite_uri_params ?? ''}
                   onChange={(e) => updSip({ invite_uri_params: e.target.value })}
                   placeholder="user=phone" />

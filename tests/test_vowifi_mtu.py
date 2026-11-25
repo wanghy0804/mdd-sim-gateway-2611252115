@@ -48,7 +48,7 @@ class VowifiMtuSettingsTests(unittest.TestCase):
 
     def test_valid_values_save_without_restarting_lines(self):
         with patch.object(main.engine, "start") as start, patch.object(main.engine, "stop") as stop:
-            for value in (1280, 1300, 1500):
+            for value in (68, 576, 1280, 1300, 1500, 9000, 65535):
                 with self.subTest(value=value):
                     self.assertEqual(main.api_put_settings({"vowifi_mtu": value})["vowifi_mtu"], value)
             start.assert_not_called()
@@ -57,7 +57,7 @@ class VowifiMtuSettingsTests(unittest.TestCase):
     def test_invalid_api_values_do_not_partially_save_other_fields(self):
         main.api_put_settings({"vowifi_mtu": 1300})
         original = self.path.read_bytes()
-        for value in (1279, 1501, 0, -1, 1280.5, 1280.0, True, False, None, "1280", "", [], {}):
+        for value in (67, 65536, 0, -1, 1280.5, 1280.0, True, False, None, "1280", "", [], {}):
             with self.subTest(value=value):
                 with self.assertRaises(main.HTTPException) as exc:
                     main.api_put_settings({"vowifi_mtu": value, "timezone": "UTC"})
@@ -65,10 +65,10 @@ class VowifiMtuSettingsTests(unittest.TestCase):
                 self.assertEqual(self.path.read_bytes(), original)
 
     def test_invalid_legacy_or_hand_edited_values_use_the_safe_default(self):
-        for value in ("0", "1279", "1501", "bad", "1280.5", "9" * 5000):
+        for value in ("0", "67", "65536", "bad", "1280.5", "9" * 5000):
             with self.subTest(value=value[:20]), patch.dict(os.environ, {"SWU_TUN_MTU": value}):
                 self.assertEqual(cfg.vowifi_mtu({}), 1280)
-        for value in (True, None, "1400", 1279, 1501):
+        for value in (True, None, "1400", 67, 65536):
             with self.subTest(saved=value), patch.dict(os.environ, {"SWU_TUN_MTU": "1400"}):
                 self.assertEqual(cfg.vowifi_mtu({"vowifi_mtu": value}), 1280)
 
@@ -102,7 +102,7 @@ class StandaloneMtuTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[1] / "engine" / "swu_ike.py").read_text()
         block = source[source.index("DEFAULT_TUN_MTU ="):source.index("SWU_OUTER_MTU_ENV =")]
         for value, expected in ((None, 1280), ("", 1280), ("0", 1280), ("bad", 1280),
-                                ("1279", 1280), ("1501", 1280), ("1400", 1400), ("1500", 1500)):
+                                ("1279", 1279), ("1501", 1501), ("9000", 9000), ("65536", 1280), ("1400", 1400), ("1500", 1500)):
             with self.subTest(value=value):
                 namespace = {"os": SimpleNamespace(environ={} if value is None else {"SWU_TUN_MTU": value})}
                 exec(compile(block, "engine/swu_ike.py", "exec"), namespace)

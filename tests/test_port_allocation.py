@@ -76,5 +76,68 @@ class PortAllocationTests(unittest.TestCase):
             self.assertEqual(rendered["rtp_end"], rendered["rtp_start"] + 59)
 
 
+class UnrestrictedPortAllocationTests(unittest.TestCase):
+    def test_hundreds_of_lines_get_distinct_legal_ports(self):
+        data = {"instances": {}}
+        used = set()
+        with patch.object(config, "_host_port_free", return_value=True):
+            for index in range(510):
+                block = config.alloc_ports_auto(data)
+                ports = config._block_ports(block)
+                self.assertFalse(ports & used)
+                self.assertTrue(all(1 <= port <= 65535 for port in ports))
+                self.assertEqual(block["rtp_end"], block["rtp_start"] + 11)
+                data["instances"][str(index)] = {"ports": block}
+                used.update(ports)
+
+    def test_host_listeners_and_saved_ranges_are_skipped(self):
+        saved = config._alloc_ports(0)
+        data = {"instances": {"old": {"ports": saved}}}
+        with patch.dict(os.environ, {"MDD_CONTAINER_STACK": "0"}), \
+                patch.object(config, "_host_port_free", side_effect=lambda p: p != 10012):
+            block = config.alloc_ports_auto(data)
+        self.assertEqual(block["rtp_start"], 10013)
+        self.assertFalse(config._block_ports(block) & config._block_ports(saved))
+
+    def test_reallocation_excludes_its_own_ports(self):
+        with patch.object(config, "_host_port_free", return_value=True):
+            original = config.alloc_ports_auto({"instances": {}})
+            again = config.alloc_ports_auto({"instances": {"1": {"ports": original}}}, "1")
+        self.assertEqual(original, again)
+
+    def test_manual_sip_accepts_both_protocol_edges(self):
+        for port in (1, 65535):
+            with self.subTest(port=port), patch.object(config, "_host_port_free", return_value=True):
+                block = config.ports_from_sip_base({"instances": {}}, port)
+                self.assertEqual(block["sip_udp"], port)
+                self.assertEqual(len(config._block_ports(block)), 15)
+        for port in (0, -1, 65536, True, "5060"):
+            with self.subTest(port=port), self.assertRaises(ValueError):
+                config.ports_from_sip_base({"instances": {}}, port)
+
+    def test_exhaustion_is_finite_and_wraps_to_lower_ports(self):
+        with patch.object(config, "_reserved_ports", return_value=set(range(1, 65536))):
+            with self.assertRaisesRegex(ValueError, "no free"):
+                config.alloc_ports_auto({"instances": {}})
+        with patch.object(config, "_reserved_ports", return_value=set(range(20, 65536))), \
+                patch.object(config, "_host_port_free", return_value=True):
+            self.assertLess(config.alloc_ports_auto({"instances": {}})["rtp_end"], 20)
+
+    def test_service_ports_do_not_fragment_the_last_free_rtp_pool(self):
+        free = set(range(1, 13)) | {5038, 5060, 10000}
+        with patch.object(config, "_reserved_ports", return_value=set(range(1, 65536)) - free), \
+                patch.object(config, "_host_port_free", return_value=True):
+            block = config.alloc_ports_auto({"instances": {}})
+        self.assertEqual((block["rtp_start"], block["rtp_end"]), (1, 12))
+        self.assertEqual(config._block_ports(block), free)
+
+    def test_rtp_span_can_exceed_sixty_but_cannot_overflow_a_port(self):
+        self.assertEqual(config.rtp_span({"rtp_start": 10000, "rtp_span": 1000}), 1000)
+        self.assertEqual(config.rtp_span({"rtp_start": 65535, "rtp_span": 1}), 1)
+        for span in (0, 2):
+            with self.subTest(span=span), self.assertRaises(ValueError):
+                config.rtp_span({"rtp_start": 65535, "rtp_span": span})
+
+
 if __name__ == "__main__":
     unittest.main()

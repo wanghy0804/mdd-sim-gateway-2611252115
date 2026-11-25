@@ -248,15 +248,15 @@ class ForwarderTests(unittest.TestCase):
         # The Engine sees one source per browser, so it answers each on its own.
         self.assertEqual(len(set(seen_sources)), 2)
 
-    def test_a_port_opens_no_more_than_its_share_of_flows(self):
+    def test_a_port_accepts_flows_beyond_the_old_limit(self):
         outside = rtp_forward._Outside(30000, "mdd-sim-gateway-engine-1")
         outside.transport = Mock()
         with patch.object(rtp_forward._Flow, "open", new=Mock(return_value=None)), \
                 patch("asyncio.get_running_loop") as loop:
-            for index in range(rtp_forward.FLOWS_PER_PORT + 5):
+            for index in range(32):
                 outside.datagram_received(b"x", ("192.0.2.1", 40000 + index))
-        self.assertEqual(len(outside.flows), rtp_forward.FLOWS_PER_PORT)
-        self.assertEqual(loop.return_value.create_task.call_count, rtp_forward.FLOWS_PER_PORT)
+        self.assertEqual(len(outside.flows), 32)
+        self.assertEqual(loop.return_value.create_task.call_count, 32)
 
 
 if __name__ == "__main__":

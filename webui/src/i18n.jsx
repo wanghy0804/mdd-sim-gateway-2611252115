@@ -4,8 +4,8 @@ const STORAGE_KEY = 'mdd-language'
 
 const zh = {
   'VoWiFi tunnel MTU (bytes)': 'VoWiFi 隧道 MTU（字节）',
-  'Default: 1280. Allowed: 1280–1500. A smaller MTU can help when incoming calls fail on a registered line. After saving, restart the VoWiFi lines that should use this value.': '默认 1280，允许范围 1280–1500。线路已注册但呼入失败时，较小的 MTU 可能有帮助。保存后，重启需要应用此值的 VoWiFi 线路。',
-  'VoWiFi MTU must be an integer from 1280 to 1500.': 'VoWiFi MTU 必须是 1280–1500 之间的整数。',
+  'Default: 1280. Allowed: 68–65535. A smaller MTU can help when incoming calls fail on a registered line. After saving, restart the VoWiFi lines that should use this value.': '默认 1280，允许范围 68–65535。线路已注册但呼入失败时，较小的 MTU 可能有帮助。保存后，重启需要应用此值的 VoWiFi 线路。',
+  'VoWiFi MTU must be an integer from 68 to 65535.': 'VoWiFi MTU 必须是 68–65535 之间的整数。',
   'IMS registration is active.': 'IMS 已注册。',
   'Proxy status awaiting check': '代理状态待检测',
   'Checking proxy UDP connectivity…': '正在检测代理 UDP 连通性…',
@@ -364,7 +364,6 @@ const zh = {
   Enable: '启用', Disable: '禁用', 'Delete profile {iccid}?': '确定删除配置文件 {iccid}？', Notifications: '通知', 'Process all': '全部处理',
   'Click Load to list notifications.': '点击“读取”列出通知。', 'No pending notifications.': '没有待处理通知。', 'No notifications to show.': '没有可显示的通知。',
   Overview: '概览', Devices: '设备', 'Balance & keeping': '余额与保号', 'Network exits': '网络出口', 'System settings': '系统设置', Diagnostics: '诊断', '4G + VoWiFi unified': '4G 与 VoWiFi 一体化', device: '个设备', devices: '个设备', 'Close menu': '关闭菜单', 'Live device control': '实时设备控制', 'Compatibility view': '兼容视图',
-  'Responsible use notice': '合规提示：仅限号码实名持有人在运营商允许的范围内自用，最多 10 条 SIM 线路。严禁诈骗、群呼、骚扰、验证码接收、出租线路、代拨转接或向第三人提供电信服务；使用者须遵守所在地法律与运营商协议。',
   'page.overview.subtitle': '所有模块、SIM 和通信能力的实时状态', 'page.devices.subtitle': '按物理模块管理 4G、VoWiFi、SIM 和硬件', 'page.calls.subtitle': '统一拨号、来电控制和通话记录', 'page.messages.subtitle': '跨模块查看、发送和管理短信', 'page.esim.subtitle': '管理 eUICC 配置文件与下载任务', 'page.keepalive.subtitle': '余额、套餐到期与保号动作；运营商按计费使用判定号码是否活跃', 'page.egress.subtitle': '为每个 SIM 提供经过 UDP 验证的国家出口', 'page.notifications.subtitle': '配置 Webhook、Telegram、PushPlus、飞书/Lark 和投递状态', 'page.settings.subtitle': '常规、Web、通话、安全、备份和维护', 'page.diagnostics.subtitle': '健康检查、实时日志和脱敏支持包',
   'Number keeping': '保号', 'Keeping OK': '保号正常',
   'Expiring in 7 days': '7 天内到期', Lines: '线路', Line: '线路', Network: '在网状态',
@@ -683,7 +682,6 @@ const zh = {
 }
 
 const en = {
-  'Responsible use notice': 'Compliance notice: for use only by the verified subscriber where the carrier permits it, with at most ten SIM lines. No fraud, bulk or nuisance calling, verification-code collection, line rental, third-party call forwarding, or telecommunications service for others. Follow local law and carrier terms.',
   'page.overview.subtitle': 'Live status of every modem, SIM and communication capability',
   'page.devices.subtitle': 'Manage 4G, VoWiFi, SIM and hardware by physical device',
   'page.calls.subtitle': 'Unified dialer, incoming call controls and call history',

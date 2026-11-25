@@ -39,11 +39,11 @@ class ClientTokenTests(unittest.TestCase):
             with self.subTest(token=token):
                 self.assertIsNone(clients.resolve(token))
 
-    def test_unknown_platform_is_refused_and_names_are_bounded(self):
+    def test_unknown_platform_is_refused_and_long_names_are_preserved(self):
         with self.assertRaises(clients.ClientError):
             clients.register("x", "symbian")
         client, _ = clients.register("n" * 500, "android")
-        self.assertEqual(len(client["name"]), clients.NAME_MAX)
+        self.assertEqual(len(client["name"]), 500)
         self.assertEqual(clients.register("", "ios")[0]["name"], "iPhone")
 
     def test_checking_a_token_does_not_touch_the_disk_within_the_skew(self):
@@ -92,18 +92,15 @@ class ClientTokenTests(unittest.TestCase):
             self.assertEqual(clients.list_clients(), [])
         self.assertEqual(self.stored()["clients"], [])
 
-    def test_the_least_recently_used_makes_room_beyond_the_cap(self):
-        with patch.object(clients, "MAX_CLIENTS", 3):
-            made = [clients.register(f"phone {n}", "ios") for n in range(3)]
-            later = time.time() + clients.LAST_SEEN_SKEW + 1
-            with patch.object(clients.time, "time", return_value=later):
-                clients.resolve(made[0][1])       # the first is still in use
-                clients.resolve(made[2][1])
-            self.assertEqual(clients.make_room(), [made[1][0]["id"]])
-            clients.register("phone 3", "ios")
-            self.assertEqual(len(clients.list_clients()), 3)
-            self.assertIsNone(clients.resolve(made[1][1]))
-            self.assertIsNotNone(clients.resolve(made[0][1]))
+    def test_new_clients_do_not_evict_existing_tokens(self):
+        made = []
+        for n in range(30):
+            self.assertEqual(clients.make_room(), [])
+            made.append(clients.register(f"phone {n}", "ios"))
+        clients._load()
+        self.assertEqual(len(clients.list_clients()), 30)
+        self.assertTrue(all(clients.resolve(token) for _, token in made))
+
 
     def test_listing_never_shows_the_digest(self):
         clients.register("phone", "ios", "2.1")

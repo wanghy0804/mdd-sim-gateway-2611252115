@@ -36,12 +36,7 @@ TOKEN_TTL = 90 * 24 * 60 * 60
 # Writing "last used" on every request would rewrite the file continuously on an SD card; a
 # client's activity is not interesting at a finer grain than this.
 LAST_SEEN_SKEW = 5 * 60
-# Every sign-in adds a record, and a record only goes when it is revoked or expires. Beyond this
-# many, the one unused for longest makes room -- a phone reinstalled a few times, not a person.
-MAX_CLIENTS = 20
 PLATFORMS = ("ios", "android", "other")
-NAME_MAX = 64
-VERSION_MAX = 32
 
 _lock = threading.RLock()
 # id -> record, and the token digest -> id index the gate looks tokens up in.
@@ -114,13 +109,13 @@ def register(name: str = "", platform: str = "other", app_version: str = "") -> 
     platform = str(platform or "other").strip().lower()
     if platform not in PLATFORMS:
         raise ClientError("unknown platform")
-    name = str(name or "").strip()[:NAME_MAX] or {"ios": "iPhone", "android": "Android"}.get(
+    name = str(name or "").strip() or {"ios": "iPhone", "android": "Android"}.get(
         platform, "Client")
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     now = int(time.time())
     with _lock:
         record = {"id": _next_id, "name": name, "platform": platform,
-                  "app_version": str(app_version or "").strip()[:VERSION_MAX],
+                  "app_version": str(app_version or "").strip(),
                   "token_hash": _digest(token), "created_at": now, "last_seen": now,
                   "expires_at": now + TOKEN_TTL}
         _clients[record["id"]] = record
@@ -177,15 +172,11 @@ def _prune() -> list[int]:
 
 
 def make_room() -> list[int]:
-    """Before a sign-in: drop expired records, then the least recently used beyond the cap.
+    """Before a sign-in: drop expired records.
 
     Returns the ids removed, so the caller can close sockets a still-live one had open."""
     with _lock:
         removed = _prune()
-        while len(_clients) >= MAX_CLIENTS:
-            oldest = min(_clients.values(), key=lambda r: (r["last_seen"], r["id"]))
-            _forget(oldest["id"])
-            removed.append(oldest["id"])
         if removed:
             _save()
         return removed

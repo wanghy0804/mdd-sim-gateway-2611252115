@@ -31,11 +31,6 @@ _SafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 # on a Raspberry Pi with the device page open that was ~70 % of Control's CPU.
 _loaded: tuple | None = None
 
-# Product safety boundary. This is intentionally a source-level limit rather than an environment
-# variable: operators must not be able to turn the gateway into a bulk-SIM service by changing
-# deployment configuration.
-MAX_SIM_LINES = 10
-
 # Values added by the instances API for display only. They may ride back on a complete WebUI
 # form, but they are not part of the desired line configuration and must never reach config.yaml.
 # Keep this list shared with the save/restart diff so removing pollution written by an older
@@ -46,13 +41,11 @@ RUNTIME_ONLY_INSTANCE_FIELDS = frozenset({
 
 # SIP User-Agent a line presents to the IMS core. The product identifies itself honestly by
 # default; a line may override it because some carriers gate IMS registration on a User-Agent
-# whitelist and answer 403 to anything they do not recognise (issue #83). The cap keeps the
-# header inside what a P-CSCF will accept.
+# whitelist and answer 403 to anything they do not recognise (issue #83).
 DEFAULT_USER_AGENT = "MDD-Sim-Gateway"
-MAX_USER_AGENT_LEN = 64
 
 DEFAULT_VOWIFI_MTU = 1280
-MIN_VOWIFI_MTU, MAX_VOWIFI_MTU = 1280, 1500
+MIN_VOWIFI_MTU, MAX_VOWIFI_MTU = 68, 65535
 
 
 def vowifi_mtu(settings: dict) -> int:
@@ -61,14 +54,13 @@ def vowifi_mtu(settings: dict) -> int:
         value = settings["vowifi_mtu"]
     else:
         raw = os.environ.get("SWU_TUN_MTU", "").strip()
-        value = int(raw) if re.fullmatch(r"[0-9]{1,4}", raw) else DEFAULT_VOWIFI_MTU
+        try:
+            value = int(raw)
+        except ValueError:
+            value = DEFAULT_VOWIFI_MTU
     if type(value) is int and MIN_VOWIFI_MTU <= value <= MAX_VOWIFI_MTU:
         return value
     return DEFAULT_VOWIFI_MTU
-
-
-class LineLimitError(ValueError):
-    pass
 
 
 def _private_dir(path: str) -> None:
@@ -427,9 +419,6 @@ def load() -> dict:
                 "events": dict(feishu.get("events", {}) or {}),
             })
         feishu["channels"] = normalized_channels
-        # Telegram is notification-only. Drop command settings left by an older configuration
-        # so an upgrade cannot preserve a remote call/SMS control channel.
-        out["settings"]["telegram"].pop("commands", None)
         # One private deployment previously appeared as a product-level "Universal Push"
         # preset. Present it as the ordinary custom webhook it really is, preserving its URL,
         # source field and token header. Saving Settings persists the standard representation.
@@ -590,9 +579,6 @@ def load() -> dict:
         out["instances"] = deepcopy(data.get("instances", {}))
         for inst in out["instances"].values():
             inst["debug"] = {**(inst.get("debug") or {}), "asterisk": False}
-            # Browser WebRTC remains available through the authenticated Web UI, but the
-            # the product never provisions standalone SIP accounts.
-            (inst.setdefault("sip", {}))["external"] = []
         out["internal"] = data.get("internal", {})
         _loaded = (file_key, deepcopy(out))
         return out
@@ -649,21 +635,27 @@ def _alloc_ports(index: int) -> dict:
 # shrinking them could break an installation with multiple concurrent browser calls.
 DEFAULT_RTP_SPAN = 12
 LEGACY_RTP_SPAN = 60
-# Valid user-selectable SIP port range (avoid well-known/privileged ports).
-MIN_USER_PORT, MAX_USER_PORT = 1024, 65535
+# The wire protocol uses nonzero 16-bit ports.
+MIN_USER_PORT, MAX_USER_PORT = 1, 65535
 
 
 def rtp_span(block: dict) -> int:
     """Effective published RTP width, with backward compatibility for saved port blocks."""
     default = LEGACY_RTP_SPAN if "rtp_span" not in block else DEFAULT_RTP_SPAN
     try:
-        return max(2, min(LEGACY_RTP_SPAN, int(block.get("rtp_span", default))))
+        span = int(block.get("rtp_span", default))
     except (TypeError, ValueError):
-        return default
+        span = default
+    if not 1 <= span <= MAX_USER_PORT - int(block.get("rtp_start", PORT_BASE["rtp_start"])) + 1:
+        raise ValueError("RTP range must fit within ports 1-65535")
+    return span
 
 
 def _block_ports(block: dict) -> set[int]:
     """Every host port a port-block occupies: the 3 fixed services + the RTP span."""
+    for key in ("sip_udp", "sip_tls", "ami", "rtp_start"):
+        if type(block.get(key)) is not int or not MIN_USER_PORT <= block[key] <= MAX_USER_PORT:
+            raise ValueError(f"{key} must be an integer between 1 and 65535")
     used = {block["sip_udp"], block["sip_tls"], block["ami"]}
     used |= set(range(block["rtp_start"], block["rtp_start"] + rtp_span(block)))
     return used
@@ -716,54 +708,57 @@ def _block_free(block: dict, reserved: set[int]) -> bool:
     return True
 
 
-def alloc_ports_auto(data: dict, exclude_iid: str | None = None) -> dict:
-    """Automatic port allocation: scan index blocks from 0 upward and take the first whose
-    whole port block collides with neither another instance nor a live host listener. This
-    is the default behaviour. Starting at 0 (not next_index) means re-provisioning a line
-    back to Auto reclaims the lowest free block instead of drifting ever upward."""
+def _allocate_ports(data: dict, exclude_iid: str | None = None,
+                    sip_udp: int | None = None) -> dict:
+    """Find available service ports and a contiguous RTP range in the legal port space."""
     reserved = _reserved_ports(data, exclude_iid)
-    for index in range(0, 500):                    # generous bound; ~500 lines is absurd
-        block = _alloc_ports(index)
-        if max(_block_ports(block)) > MAX_USER_PORT:
-            break
-        if _block_free(block, reserved):
-            return block
-    raise ValueError("no free port block available for a new line")
+
+    def available(port):
+        if port in reserved:
+            return False
+        if os.environ.get("MDD_CONTAINER_STACK") == "1" or _host_port_free(port):
+            return True
+        reserved.add(port)
+        return False
+
+    def take(preferred, width=1):
+        preferred = max(MIN_USER_PORT, min(MAX_USER_PORT - width + 1, preferred))
+        for low, high in ((preferred, MAX_USER_PORT - width + 2), (MIN_USER_PORT, preferred)):
+            port = low
+            while port < high:
+                for candidate in range(port, port + width):
+                    if not available(candidate):
+                        port = candidate + 1
+                        break
+                else:
+                    reserved.update(range(port, port + width))
+                    return port
+        raise ValueError("no free port range available for a new line")
+
+    if sip_udp is not None:
+        if type(sip_udp) is not int or not MIN_USER_PORT <= sip_udp <= MAX_USER_PORT:
+            raise ValueError("port must be an integer between 1 and 65535")
+        if not available(sip_udp):
+            raise ValueError(f"port {sip_udp} is already in use")
+        reserved.add(sip_udp)
+    # Reserve the contiguous range first so service ports cannot fragment the last free pool.
+    rtp_start = take(PORT_BASE["rtp_start"], DEFAULT_RTP_SPAN)
+    if sip_udp is None:
+        sip_udp = take(PORT_BASE["sip_udp"])
+    block = {"sip_udp": sip_udp, "sip_tls": take(PORT_BASE["sip_tls"]),
+             "ami": take(PORT_BASE["ami"]), "rtp_span": DEFAULT_RTP_SPAN,
+             "rtp_start": rtp_start}
+    block["rtp_end"] = block["rtp_start"] + DEFAULT_RTP_SPAN - 1
+    return block
+
+
+def alloc_ports_auto(data: dict, exclude_iid: str | None = None) -> dict:
+    return _allocate_ports(data, exclude_iid)
 
 
 def ports_from_sip_base(data: dict, sip_udp: int, exclude_iid: str | None = None) -> dict:
-    """Manual port selection: the user picks the SIP UDP port; the rest of the block is
-    derived from it at the same offsets as the nominal layout, so one number configures
-    the whole line. Validates range and checks the whole derived block for conflicts.
-    Raises ValueError with a user-facing message on any problem."""
-    if not isinstance(sip_udp, int):
-        raise ValueError("port must be a number")
-    if not (MIN_USER_PORT <= sip_udp <= MAX_USER_PORT):
-        raise ValueError(f"port must be between {MIN_USER_PORT} and {MAX_USER_PORT}")
-    # Derive the block from the SIP UDP base using the nominal per-service offsets.
-    base0 = _alloc_ports(0)
-    off = {k: base0[k] - base0["sip_udp"] for k in PORT_BASE}   # sip_udp offset = 0
-    block = {k: sip_udp + off[k] for k in PORT_BASE}
-    block["rtp_span"] = DEFAULT_RTP_SPAN
-    if max(_block_ports(block)) > MAX_USER_PORT:
-        raise ValueError(f"port {sip_udp} is too high — its RTP range would exceed {MAX_USER_PORT}")
-    reserved = _reserved_ports(data, exclude_iid)
-    clash = _block_ports(block) & reserved
-    if clash:
-        if sip_udp in clash or block["sip_tls"] in clash:
-            raise ValueError(f"port {sip_udp} is already used by another line. "
-                             f"Choose a different port or use Automatic.")
-        # A derived service/RTP port (control/RTP) overlaps a neighbouring line's
-        # block. Tell the user what to avoid without exposing internal port math.
-        raise ValueError(f"port {sip_udp} overlaps another line's port range "
-                         f"(conflict at {min(clash)}). Try a port at least 10 away, or "
-                         f"use Automatic.")
-    for port, name in ((block["sip_udp"], "SIP/UDP"), (block["sip_tls"], "SIP/TLS"),
-                       (block["ami"], "control")):
-        if not _host_port_free(port):
-            raise ValueError(f"port {port} ({name}) is already in use on the host. "
-                             f"Choose a different port or use Automatic.")
-    return block
+    """Reserve the requested SIP port and allocate the other services around occupied ports."""
+    return _allocate_ports(data, exclude_iid, sip_udp)
 
 
 def next_index(data: dict) -> int:
@@ -839,9 +834,6 @@ def _upsert_instance_locked(inst: dict, unique_name: bool = False) -> dict:
     # edit look operational, unnecessarily rebuilding the running engine.
     inst = {k: v for k, v in inst.items() if k not in RUNTIME_ONLY_INSTANCE_FIELDS}
     existing = data["instances"].get(iid, {})
-    if not existing and len(data["instances"]) >= MAX_SIM_LINES:
-        raise LineLimitError(
-            f"MDD Sim Gateway supports at most {MAX_SIM_LINES} SIM lines")
     if "index" not in existing:
         inst["index"] = next_index(data)
     else:
@@ -850,6 +842,7 @@ def _upsert_instance_locked(inst: dict, unique_name: bool = False) -> dict:
     # one (checks other instances AND live host listeners, stepping forward on collision).
     if "ports" not in inst:
         inst["ports"] = existing.get("ports") or alloc_ports_auto(data, exclude_iid=iid)
+    _block_ports(inst["ports"])
     # Treat an empty/missing ami_secret the same: a WebUI save that carries a blank
     # secret must never overwrite the real one (control would then log in to the
     # engine's Asterisk with the wrong credential forever).
@@ -876,10 +869,7 @@ def _upsert_instance_locked(inst: dict, unique_name: bool = False) -> dict:
     merged["debug"] = {**(merged.get("debug") or {}), "asterisk": False}
     # Ensure a STABLE WebRTC softphone credential (used by both the Asterisk config and
     # the softphone provisioning endpoint — they must match).
-    sip = merged.setdefault("sip", {})
-    # Ignore stale clients and hand-written API requests that try to restore remote SIP
-    # accounts. Only the authenticated browser softphone endpoint is rendered.
-    sip["external"] = []
+    sip = merged["sip"] = {**(existing.get("sip") or {}), **(inst.get("sip") or {})}
     # Normalise the User-Agent on the way in so the saved line reads back exactly what it
     # presents to the carrier; sanitising only at render time would show the operator text
     # that pjsip.conf never receives. render_instance_json sanitises again for configs that
@@ -901,22 +891,8 @@ def _upsert_instance_locked(inst: dict, unique_name: bool = False) -> dict:
 
 
 def line_allowed(iid: str) -> bool:
-    """Whether a saved line is inside the product's deterministic five-line set.
-
-    Old/self-use installations may already contain more than five records. Keep their data so
-    an upgrade is non-destructive, but prevent every engine start path from using line six and
-    above. Existing UI order (`index`) wins; ids break ties deterministically.
-    """
-    def order(item: dict):
-        try:
-            index = int(item.get("index"))
-        except (TypeError, ValueError):
-            index = 1 << 30
-        return index, str(item.get("id") or "")
-
-    allowed = {str(item.get("id")) for item in
-               sorted(list_instances(), key=order)[:MAX_SIM_LINES]}
-    return str(iid) in allowed
+    """Every saved line may run."""
+    return get_instance(iid) is not None
 
 
 def clear_pin(iid: str) -> bool:
@@ -992,10 +968,9 @@ def sanitize_user_agent(value: str) -> str:
     """
     cleaned = "".join(ch if " " <= ch <= "~" and ch != ";" else " "
                       for ch in str(value or ""))
-    return " ".join(cleaned.split())[:MAX_USER_AGENT_LEN].strip()
+    return " ".join(cleaned.split()).strip()
 
 
-MAX_URI_PARAMS_LEN = 128
 _URI_PARAM = re.compile(r"[A-Za-z0-9._~+%:-]+(?:=[A-Za-z0-9._~+%:-]+)?")
 
 
@@ -1009,7 +984,7 @@ def sanitize_uri_params(value: str) -> str:
     """
     parts = [part.strip() for part in str(value or "").split(";")]
     kept = [part for part in parts if part and _URI_PARAM.fullmatch(part)]
-    return ";".join(kept)[:MAX_URI_PARAMS_LEN].rstrip(";")
+    return ";".join(kept).rstrip(";")
 
 
 def imeisv_from_imei(imei: str, imeisv: str = "", svn: str = "00") -> str:
@@ -1033,14 +1008,14 @@ def imeisv_from_imei(imei: str, imeisv: str = "", svn: str = "00") -> str:
 
 
 def _clamp_rekey(v, default: int = 30) -> int:
-    """0 disables proactive rekey; otherwise clamp to 1..1440 minutes."""
+    """0 disables proactive rekey; positive values are minutes."""
     try:
         m = int(v)
     except (TypeError, ValueError):
         return default
     if m <= 0:
         return 0
-    return max(1, min(1440, m))
+    return m
 
 
 def normalize_apn(apn: str) -> str:
@@ -1283,26 +1258,27 @@ def _render_instance_json(inst: dict, settings: dict) -> dict:
         "rtp_start": ports["rtp_start"],
         # The engine publishes only the configured RTP span (engine.start),
         # so the Asterisk RTP pool (rtp.conf rtpend) MUST match that published window — a port
-        # picked above it would be unreachable from a LAN WebRTC client → no/one-way audio. Cap
-        # rtp_end to the published span rather than the (larger) block-allocation rtp_end.
-        "rtp_end": min(ports["rtp_end"], ports["rtp_start"] + rtp_span(ports) - 1),
+        # picked above it would be unreachable from a LAN WebRTC client → no/one-way audio.
+        "rtp_end": ports["rtp_start"] + rtp_span(ports) - 1,
         "sip": {
-            "external": [],
+            "external": deepcopy(sip.get("external") or []),
             "advertise_address": advertise_address(settings),
             # ICE host-candidate mappings require an IP literal even when PJSIP itself uses
             # the public TLS domain for signaling and SDP rewriting.
             "ice_advertise_address": ice_advertise_address(settings),
             # Outbound ring timeout: per-line override (sip.ring_timeout) wins, else the global
-            # settings default, else 35s. Clamped to a sane 5..180 range.
-            "ring_timeout": max(5, min(180, int(
-                sip.get("ring_timeout") or settings.get("ring_timeout", 35)))),
-            # Voicemail: per-line override wins, else the global default. The ring bound stops
-            # short of the inbound INVITE timeout so the carrier does not give up first.
+            # settings default, else 35s.
+            "ring_timeout": max(0, int(
+                sip.get("ring_timeout") if sip.get("ring_timeout") not in (None, "")
+                else settings.get("ring_timeout", 35))),
+            # Voicemail: per-line override wins, else the global default.
             "vm_enabled": bool(sip.get("vm_enabled", settings.get("vm_enabled", False))),
-            "vm_ring_seconds": max(5, min(55, int(
-                sip.get("vm_ring_seconds") or settings.get("vm_ring_seconds", 25)))),
-            "vm_max_seconds": max(30, min(300, int(
-                sip.get("vm_max_seconds") or settings.get("vm_max_seconds", 120)))),
+            "vm_ring_seconds": max(0, int(
+                sip.get("vm_ring_seconds") if sip.get("vm_ring_seconds") not in (None, "")
+                else settings.get("vm_ring_seconds", 25))),
+            "vm_max_seconds": max(0, int(
+                sip.get("vm_max_seconds") if sip.get("vm_max_seconds") not in (None, "")
+                else settings.get("vm_max_seconds", 120))),
             # Honest product identity unless the line explicitly overrides it: carriers that
             # gate IMS registration on a User-Agent whitelist reject the default with 403, and
             # the operator running that SIM is the one who can tell. Blank = default.

@@ -82,11 +82,11 @@ class UserAgentSanitisingTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(sanitize("  Phone\t/\r1.0\x00  "), "Phone / 1.0")
 
-    def test_an_absurd_value_is_capped(self):
+    def test_long_values_are_preserved(self):
         for name, sanitize in self.sanitisers():
             with self.subTest(name):
                 cleaned = sanitize("A" * 500)
-                self.assertEqual(len(cleaned), 64)
+                self.assertEqual(cleaned, "A" * 500)
                 self.assertFalse(cleaned.endswith(" "))
 
     def test_nothing_usable_means_use_the_default(self):

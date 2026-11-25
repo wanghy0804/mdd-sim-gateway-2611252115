@@ -127,7 +127,7 @@ def resolve_settings(inst: dict, *, provider_path: str | None = None) -> dict:
                 "user_agent": str(own.get("user_agent") or DEFAULT_USER_AGENT),
                 "detected": detected or None}
     try:
-        settings["max_size"] = max(30 * 1024, int(own.get("max_size") or DEFAULT_MAX_SIZE))
+        settings["max_size"] = max(1, int(own.get("max_size") or DEFAULT_MAX_SIZE))
     except (TypeError, ValueError):
         settings["max_size"] = DEFAULT_MAX_SIZE
     manual = bool(str(own.get("mmsc") or "").strip())

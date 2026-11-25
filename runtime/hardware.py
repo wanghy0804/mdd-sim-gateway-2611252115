@@ -830,8 +830,12 @@ print("OK")
         instances = Path("/var/lib/mdd-vpcd")
         instances.mkdir(parents=True, exist_ok=True)
         stanzas = []
+        bases = list(range(BASE_VPCD_PORT, 65536 - VPCD_SLOTS + 1, VPCD_PORT_STRIDE))
+        bases += list(range(VPCD_PORT_STRIDE, BASE_VPCD_PORT, VPCD_PORT_STRIDE))
         for index, modem in enumerate(modems):
-            base = BASE_VPCD_PORT + index * VPCD_PORT_STRIDE
+            if index >= len(bases):
+                raise RuntimeError("no free VPCD port block within 1-65535")
+            base = bases[index]
             isolated = instances / f"libifdvpcd-{base:04x}.so"
             shutil.copyfile(driver, isolated)
             stanzas.append(

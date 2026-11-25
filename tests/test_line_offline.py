@@ -89,12 +89,12 @@ class EvaluateTests(unittest.TestCase):
         run(state, {"1": (DOWN, "")}, 1000, 0)
         self.assertEqual(line_offline.persistable(state), {})
 
-    def test_threshold_is_clamped(self):
+    def test_threshold_accepts_zero_and_long_delays(self):
         self.assertEqual(line_offline.threshold_seconds({}), 600)
-        self.assertEqual(line_offline.threshold_seconds({"line_offline_notify_minutes": 0}), 60)
+        self.assertEqual(line_offline.threshold_seconds({"line_offline_notify_minutes": 0}), 0)
         self.assertEqual(line_offline.threshold_seconds({"line_offline_notify_minutes": "x"}), 600)
         self.assertEqual(
-            line_offline.threshold_seconds({"line_offline_notify_minutes": 99999}), 1440 * 60)
+            line_offline.threshold_seconds({"line_offline_notify_minutes": 99999}), 99999 * 60)
 
     def test_duration_reads_naturally(self):
         self.assertEqual(line_offline.format_duration(30), "1 分钟")

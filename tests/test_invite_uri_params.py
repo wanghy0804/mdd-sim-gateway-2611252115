@@ -81,7 +81,7 @@ class SanitiseTests(unittest.TestCase):
                 self.assertEqual(fn("user=phone&PJSIP/x"), "")
                 self.assertEqual(fn("user=phone\nsame => n,System(x)"), "")
                 self.assertEqual(fn("a=$[1+1];b=[x]"), "")
-                self.assertLessEqual(len(fn("a=" + "b" * 500)), 128)
+                self.assertEqual(fn("a=" + "b" * 500), "a=" + "b" * 500)
 
     def test_saving_a_line_stores_the_cleaned_text(self):
         with unittest.mock.patch.object(config, "save"), \

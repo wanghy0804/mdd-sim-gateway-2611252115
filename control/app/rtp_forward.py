@@ -37,9 +37,6 @@ MAP_LABEL = "io.mdd-sim-gateway.rtp-forward-map"
 FORWARD_LABEL = "io.mdd-sim-gateway.rtp-forward"
 ENV_MAP = "MDD_RTP_FORWARD"
 
-# A flow is one browser address on one port. Browsers use one per call leg; the cap only
-# keeps a stray sender from making the forwarder open sockets without end.
-FLOWS_PER_PORT = 8
 FLOW_IDLE_SECONDS = 120.0
 
 
@@ -223,8 +220,6 @@ class _Outside(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         flow = self.flows.get(addr)
         if flow is None:
-            if len(self.flows) >= FLOWS_PER_PORT:
-                return
             flow = self.flows[addr] = _Flow(self, addr)
             asyncio.get_running_loop().create_task(flow.open())
         flow.send(data)

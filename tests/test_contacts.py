@@ -182,7 +182,7 @@ class VCardTests(unittest.TestCase):
         started = time.monotonic()
         read, _ = contacts.parse_vcard(card)
         self.assertLess(time.monotonic() - started, 3)
-        self.assertEqual(read[0]["note"], ("x" + "y" * 1_000_000)[:contacts.NOTE_MAX])
+        self.assertEqual(read[0]["note"], ("x" + "y" * 1_000_000))
 
     def test_a_carriage_return_cannot_start_a_property_of_its_own(self):
         exported = contacts.to_vcard([{"name": "Alice\rTEL:+1 555 0199",
@@ -399,12 +399,17 @@ class StoreTests(_BookTest):
         self.assertEqual([c["name"] for c in store.contacts_list(2, UK, regions=regions)],
                          ["Alice"])
 
-    def test_the_book_is_bounded(self):
-        with patch.object(contacts, "MAX_CONTACTS_PER_OWNER", 2):
-            store.contact_create(2, {"name": "A", "numbers": [UK]}, GB)
-            store.contact_create(2, {"name": "B", "numbers": [US]}, GB)
-            with self.assertRaises(contacts.ContactError):
-                store.contact_create(2, {"name": "C", "numbers": ["+1 555 0101"]}, GB)
+    def test_the_book_has_no_owner_or_number_count_limit(self):
+        incoming = [{"name": f"Contact {i}", "numbers": [UK]} for i in range(5001)]
+        result = store.contacts_import(2, incoming, GB)
+        self.assertEqual(result["added"], 5001)
+        self.assertEqual(len(store.contacts_list(2)), 5001)
+        numbers = [{"number": f"+1555{i:07}", "label": "label" * 20} for i in range(30)]
+        saved = store.contact_create(2, {"name": "N" * 300, "company": "C" * 300,
+                                         "note": "T" * 1000, "numbers": numbers})
+        self.assertEqual(len(saved["numbers"]), 30)
+        self.assertEqual(saved["note"], "T" * 1000)
+        self.assertEqual(saved["numbers"], numbers)
 
 
 class ApiTests(_BookTest):
@@ -472,26 +477,23 @@ class ApiTests(_BookTest):
             result = asyncio.run(self.main.api_contacts_import(request))
         self.assertEqual((result["read"], result["added"]), (1, 1))
 
-    def test_an_import_is_cut_off_once_it_passes_the_limit_whatever_it_declared(self):
-        body = b'{"text": "' + b"x" * (self.main.CONTACT_IMPORT_LIMIT + 400_000) + b'"}'
-        for declared in (None, 100):          # none at all, or one that understates it
+    def test_large_imports_are_read_completely(self):
+        note = "x" * (4 * 1024 * 1024 + 400_000)
+        text = "name,number,note\nAlice,+447700900123," + note
+        body = json.dumps({"text": text, "filename": "contacts.csv"}).encode()
+        for declared in (None, 100, len(body)):
             request, sent = self.request(body, "application/json", declared=declared,
                                          chunk=64 * 1024)
-            with self.assertRaises(self.main.HTTPException) as refused:
-                asyncio.run(self.main.api_contacts_import(request))
-            self.assertEqual(refused.exception.status_code, 413, declared)
-            self.assertLess(sum(map(len, sent)), len(body), declared)
-        request, sent = self.request(b"{}", "application/json",
-                                     declared=self.main.CONTACT_IMPORT_LIMIT * 2)
-        with self.assertRaises(self.main.HTTPException) as refused:
-            asyncio.run(self.main.api_contacts_import(request))
-        self.assertEqual((refused.exception.status_code, sent), (413, []))
+            with patch.object(self.main, "_contact_regions", lambda: (GB,)):
+                result = asyncio.run(self.main.api_contacts_import(request))
+            self.assertEqual(result["read"], 1)
+            self.assertEqual(sum(map(len, sent)), len(body))
+        self.assertEqual(store.contacts_list(store.ADMIN_OWNER)[0]["note"], note)
 
 
     def test_input_that_is_not_an_address_book_is_refused_with_a_4xx(self):
-        field = b"name,number\r\n" + b"a" * 200_000 + b",1\r\n"
         cases = [(b"{not json", "application/json"), (b"[1]", "application/json"),
-                 (b'{"text": ' + json.dumps(field.decode()).encode() + b'}', "application/json")]
+                 (b'{"text": "name,company\\nAlice,Example"}', "application/json")]
         for body, content_type in cases:
             request, _ = self.request(body, content_type)
             with patch.object(self.main, "_contact_regions", lambda: (GB,)), \

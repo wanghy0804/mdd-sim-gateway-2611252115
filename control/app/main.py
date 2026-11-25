@@ -390,35 +390,30 @@ def _ensure_card_draft(info: dict) -> dict | None:
         return existing
     identity = _modem_identity_for_reader(info.get("name")) or {}
     mcc, mnc = str(info.get("mcc") or ""), str(info.get("mnc") or "")
-    try:
-        inst = cfg.upsert_instance({
-            "id": _next_instance_id(),
-            "name": cfg.default_instance_name(mcc, mnc, iccid),
-            "provisioning_state": "draft",
-            "iccid": iccid,
-            "imsi": str(info.get("imsi") or ""),
-            "mcc": mcc,
-            "mnc": mnc,
-            **_carrier_identity_update(info),
-            "imei": identity.get("imei") or "",
-            "reader": f"imsi:{info['imsi']}" if info.get("imsi") else "",
-            "reader_index": int(info.get("index") or 0),
-            "reader_port": str(info.get("reader_port") or ""),
-            "smsc": str(info.get("smsc") or ""),
-            "proxy_country": "",
-            "enabled": False,
-            "apn": "ims",
-            "idr_mode": "apn",
-            "cp_mode": "auto",
-            "sip": {**cfg.carrier_sip_defaults(mcc, mnc, iccid),
-                    "transport": "udp", "external": [],
-                    "webrtc": {"enable": True}},
-            "debug": {"asterisk": False, "charon": False},
-        }, unique_name=True)
-    except cfg.LineLimitError:
-        log.warning("SIM line limit reached; ignoring newly detected SIM %s",
-                    iccid[-4:])
-        return None
+    inst = cfg.upsert_instance({
+        "id": _next_instance_id(),
+        "name": cfg.default_instance_name(mcc, mnc, iccid),
+        "provisioning_state": "draft",
+        "iccid": iccid,
+        "imsi": str(info.get("imsi") or ""),
+        "mcc": mcc,
+        "mnc": mnc,
+        **_carrier_identity_update(info),
+        "imei": identity.get("imei") or "",
+        "reader": f"imsi:{info['imsi']}" if info.get("imsi") else "",
+        "reader_index": int(info.get("index") or 0),
+        "reader_port": str(info.get("reader_port") or ""),
+        "smsc": str(info.get("smsc") or ""),
+        "proxy_country": "",
+        "enabled": False,
+        "apn": "ims",
+        "idr_mode": "apn",
+        "cp_mode": "auto",
+        "sip": {**cfg.carrier_sip_defaults(mcc, mnc, iccid),
+                "transport": "udp", "external": [],
+                "webrtc": {"enable": True}},
+        "debug": {"asterisk": False, "charon": False},
+    }, unique_name=True)
     egress.publish()
     return inst
 
@@ -658,13 +653,6 @@ PCSC_MAINTENANCE_WINDOW_SECONDS = 45
 def _start_engine_checked(inst: dict, settings: dict, dev_mounts: bool = False,
                           reason: str = "manual"):
     """Translate fail-closed egress errors into an actionable API response."""
-    if not cfg.line_allowed(str(inst.get("id") or "")):
-        raise HTTPException(409, {
-            "code": "line_limit",
-            "message": (f"MDD Sim Gateway supports at most "
-                        f"{cfg.MAX_SIM_LINES} SIM lines. Delete an existing line "
-                        "before starting this one."),
-        })
     try:
         # A modem-backed line must be rebound from the bridge's current ICCID metadata on
         # EVERY start, including health-policy rebuilds. Merely finding the old generated
@@ -3092,16 +3080,6 @@ async def lifespan(app: FastAPI):
         # verified copy exists. Free space in the data directory, then start again.
         log.critical("%s", exc)
         raise
-    # An upgrade from an older/self-use build may inherit more than five running containers.
-    # Keep every saved record, but stop excess engines before background recovery begins.
-    for saved_line in cfg.list_instances():
-        iid = str(saved_line.get("id") or "")
-        if iid and not cfg.line_allowed(iid):
-            try:
-                await asyncio.to_thread(engine.stop, iid)
-                log.warning("stopped line %s because it exceeds the SIM line limit", iid)
-            except Exception as exc:  # noqa: BLE001 - startup must continue to surface status
-                log.error("could not stop over-limit line %s: %s", iid, exc)
     # Legacy history used a free-form line name. Map only unique, non-numeric current names;
     # numeric ids are reusable and therefore unsafe to guess across deleted/recreated lines.
     aliases: dict[str, list[str]] = {}
@@ -4311,11 +4289,7 @@ async def api_provision(body: dict):
             inst["ports"] = cfg.alloc_ports_auto(cfg.load(), exclude_iid=iid)
         except ValueError as e:
             raise HTTPException(422, f"port_error: {e}")
-    try:
-        inst = cfg.upsert_instance(inst)
-    except cfg.LineLimitError as exc:
-        raise HTTPException(409, {
-            "code": "line_limit", "message": str(exc)}) from exc
+    inst = cfg.upsert_instance(inst)
     hub._msisdn_tries.pop(str(inst["id"]), None)
     hub.reset_health(inst["id"], "user_requested")
     # engine.start force-removes any existing container; retire AMI first so a cached
@@ -4987,8 +4961,8 @@ async def api_device_name(device_id: str, body: dict):
     if set(body or {}) != {"display_name"} or not isinstance(body.get("display_name"), str):
         raise HTTPException(400, "display_name must be a string")
     name = body["display_name"].strip()
-    if len(name) > 80 or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
-        raise HTTPException(422, "display_name must be at most 80 characters without control characters")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise HTTPException(422, "display_name must not contain control characters")
     device = next((item for item in await _unified_devices() if item["id"] == device_id), None)
     if not device:
         raise HTTPException(404, "no such physical device")
@@ -5357,7 +5331,7 @@ def api_put_settings(body: dict):
     if "vowifi_mtu" in body:
         mtu = body["vowifi_mtu"]
         if type(mtu) is not int or not cfg.MIN_VOWIFI_MTU <= mtu <= cfg.MAX_VOWIFI_MTU:
-            raise HTTPException(400, "VoWiFi MTU must be an integer from 1280 to 1500.")
+            raise HTTPException(400, "VoWiFi MTU must be an integer from 68 to 65535.")
     proxy = body.get("proxy")
     if proxy is not None:
         if not isinstance(proxy, dict) or not isinstance(proxy.get("profiles", {}), dict) \
@@ -5394,9 +5368,9 @@ def api_put_settings(body: dict):
     if "line_offline_notify_minutes" in body:
         minutes = body.get("line_offline_notify_minutes")
         if isinstance(minutes, bool) or not isinstance(minutes, int) \
-                or not line_offline.MIN_MINUTES <= minutes <= line_offline.MAX_MINUTES:
-            raise HTTPException(400, f"offline notification delay must be "
-                                     f"{line_offline.MIN_MINUTES}-{line_offline.MAX_MINUTES} minutes")
+                or minutes < 0:
+            raise HTTPException(400, "offline notification delay must be "
+                                     "a non-negative number of minutes")
     for channel in ("webhook", "telegram", "pushplus"):
         try:
             notify_push.validate_message_templates(body.get(channel) or {})
@@ -5412,10 +5386,7 @@ def api_put_settings(body: dict):
             notify_push.build_webhook_request(webhook, sample)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             raise HTTPException(400, f"invalid webhook configuration: {exc}")
-    # Telegram is notification-only. Ignore stale clients that
-    # still submit a remote command configuration.
     telegram = body.get("telegram") or {}
-    telegram.pop("commands", None)
     telegram_mode = str(telegram.get("proxy_mode") or "direct").lower()
     if telegram_mode not in {"direct", "library", "country", "manual"}:
         raise HTTPException(400, "invalid Telegram proxy mode")
@@ -5650,7 +5621,7 @@ async def api_feishu_test(body: dict):
 
 
 @app.get("/api/notifications/deliveries")
-def api_notification_deliveries(limit: int = 100):
+def api_notification_deliveries(limit: int | None = None):
     return notify_push.delivery_status(limit)
 
 
@@ -6041,9 +6012,8 @@ async def api_instance_upsert(body: dict):
             "reader_port": await asyncio.to_thread(_reader_port_for_instance, previous)}
     try:
         inst = cfg.upsert_instance(body)
-    except cfg.LineLimitError as exc:
-        raise HTTPException(409, {
-            "code": "line_limit", "message": str(exc)}) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     name_only_change = _only_instance_name_changed(previous, inst, live_binding)
     applied = False
     # A running line holds its config in the engine container (rendered instance.json:
@@ -6356,18 +6326,6 @@ async def api_instance_register(iid: str):
 
 
 # ----------------------------- address book -----------------------------
-# What one screen of conversations can ask about at once. A larger request is a mistake, or an
-# attempt to read the whole book out through the resolver.
-CONTACT_RESOLVE_LIMIT = 500
-# A 5000-contact vCard export with notes is well under this; it is a ceiling on one request,
-# not a target.
-CONTACT_IMPORT_LIMIT = 4 * 1024 * 1024
-# The fields that travel beside the file. This is all starlette's max_part_size bounds -- a
-# file part is streamed to a spooled temporary file with no limit of its own -- so the file
-# itself is held to the declared body length instead, which is known before anything is read.
-CONTACT_FIELD_LIMIT = 64 * 1024
-
-
 def _owner(request: Request) -> int:
     """Whose address book this request is about.
 
@@ -6418,41 +6376,6 @@ def _contact_regions_current() -> tuple[str, ...]:
     return regions
 
 
-class _ContactUploadTooLarge(Exception):
-    pass
-
-
-def _contact_upload(request: Request) -> Request:
-    """The request with its body held to one import's worth of bytes as it is read.
-
-    A declared Content-Length is only an early refusal: a chunked or HTTP/2 upload through a
-    reverse proxy may carry none, and nothing obliges the body to match it. So the bytes are
-    counted as they come off the connection, and reading stops at the first chunk past the
-    limit; starlette closes any temporary file it had begun.
-    """
-    limit = CONTACT_IMPORT_LIMIT + CONTACT_FIELD_LIMIT
-    declared = request.headers.get("content-length")
-    if declared is not None:
-        try:
-            length = int(declared)
-        except ValueError:
-            raise HTTPException(400, "unreadable Content-Length") from None
-        if length > limit:
-            raise _ContactUploadTooLarge
-    received = 0
-
-    async def receive():
-        nonlocal received
-        message = await request.receive()
-        if message["type"] == "http.request":
-            received += len(message.get("body", b""))
-            if received > limit:
-                raise _ContactUploadTooLarge
-        return message
-
-    return Request(request.scope, receive)
-
-
 def _line_region(iid: str, regions: tuple[str, ...]) -> str:
     """The country a number arriving on this line is national to, or "" when unknown.
 
@@ -6464,11 +6387,11 @@ def _line_region(iid: str, regions: tuple[str, ...]) -> str:
 
 
 @app.get("/api/contacts")
-async def api_contacts(request: Request, query: str = "", limit: int = 1000):
+async def api_contacts(request: Request, query: str = "", limit: int | None = None):
     owner = _owner(request)
     regions = await asyncio.to_thread(_contact_regions_current)
     items = await asyncio.to_thread(store.contacts_list, owner, query,
-                                    max(1, min(int(limit), 2000)), regions)
+                                    None if limit is None else max(1, int(limit)), regions)
     return {"contacts": items, "total": await asyncio.to_thread(store.contacts_count, owner)}
 
 
@@ -6512,7 +6435,7 @@ async def api_contacts_resolve(body: dict, request: Request):
     when it has lines in only one; otherwise only an international spelling can be recognised.
     """
     owner = _owner(request)
-    numbers = [str(n) for n in (body.get("numbers") or [])][:CONTACT_RESOLVE_LIMIT]
+    numbers = [str(n) for n in (body.get("numbers") or [])]
     regions = await asyncio.to_thread(_contact_regions_current)   # keys current first
     region = await asyncio.to_thread(_line_region, str(body.get("line") or ""), regions)
     return {"contacts": await asyncio.to_thread(store.contacts_resolve, owner, numbers, region)}
@@ -6528,40 +6451,30 @@ def _contact_file(raw: bytes, filename: str) -> tuple[list[dict], list[str]]:
 async def api_contacts_import(request: Request):
     """Import a vCard or CSV export (multipart field "file", or a JSON body with "text")."""
     owner = _owner(request)
-    too_large = HTTPException(413, f"the file is larger than {CONTACT_IMPORT_LIMIT // 1024} KB")
     filename, raw = "", b""
-    try:
-        counted = _contact_upload(request)
-        if "multipart/form-data" in (request.headers.get("content-type") or ""):
-            try:
-                form = await counted.form(max_files=1, max_fields=8,
-                                          max_part_size=CONTACT_FIELD_LIMIT)
-            except _ContactUploadTooLarge:
-                raise
-            except Exception as exc:  # noqa
-                raise HTTPException(422, f"unreadable upload: {exc}") from None
-            try:
-                upload = form.get("file")
-                if not hasattr(upload, "read"):
-                    raise HTTPException(422, "no file")
-                filename = upload.filename or ""
-                raw = await upload.read(CONTACT_IMPORT_LIMIT + 1)
-            finally:
-                # A form parsed here rather than by FastAPI is not closed for us.
-                await form.close()
-        else:
-            try:
-                body = await counted.json()
-            except ValueError:
-                raise HTTPException(400, "the body is not JSON") from None
-            if not isinstance(body, dict):
-                raise HTTPException(400, "the body must be a JSON object")
-            filename = str(body.get("filename") or "")
-            raw = str(body.get("text") or "").encode("utf-8")
-    except _ContactUploadTooLarge:
-        raise too_large from None
-    if len(raw) > CONTACT_IMPORT_LIMIT:
-        raise too_large
+    if "multipart/form-data" in (request.headers.get("content-type") or ""):
+        try:
+            form = await request.form(max_files=1, max_fields=float("inf"),
+                                      max_part_size=float("inf"))
+        except Exception as exc:
+            raise HTTPException(422, f"unreadable upload: {exc}") from None
+        try:
+            upload = form.get("file")
+            if not hasattr(upload, "read"):
+                raise HTTPException(422, "no file")
+            filename = upload.filename or ""
+            raw = await upload.read()
+        finally:
+            await form.close()
+    else:
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, "the body is not JSON") from None
+        if not isinstance(body, dict):
+            raise HTTPException(400, "the body must be a JSON object")
+        filename = str(body.get("filename") or "")
+        raw = str(body.get("text") or "").encode("utf-8")
     try:
         # Reading a file of this size takes long enough that it must not hold up the event loop,
         # which carries every call and message on the gateway.
@@ -6570,14 +6483,14 @@ async def api_contacts_import(request: Request):
         result = await asyncio.to_thread(store.contacts_import, owner, parsed, regions)
     except contacts.ContactError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {**result, "read": len(parsed), "problems": problems[:50]}
+    return {**result, "read": len(parsed), "problems": problems}
 
 
 @app.get("/api/contacts/export")
 async def api_contacts_export(request: Request, format: str = "vcf"):
     owner = _owner(request)
     items = await asyncio.to_thread(store.contacts_list, owner, "",
-                                    contacts.MAX_CONTACTS_PER_OWNER)
+                                    None)
     if str(format).lower() in ("csv", "text/csv"):
         body, media, name = contacts.to_csv(items), "text/csv; charset=utf-8", "contacts.csv"
     else:
@@ -6636,7 +6549,7 @@ async def api_messages_unread_total(request: Request):
 
 
 @app.get("/api/instances/{iid}/messages/binary")
-def api_binary_sms(iid: str, limit: int = 200):
+def api_binary_sms(iid: str, limit: int | None = None):
     """Non-text payloads received on this line: binary/SIM-addressed SMS that are kept out of
     the conversations. Read-only and deliberately raw — identifying what an encrypted payload
     belongs to needs the PDU as it arrived, not a decode of it.
@@ -6651,13 +6564,8 @@ def api_binary_sms(iid: str, limit: int = 200):
 
 
 @app.get("/api/instances/{iid}/messages/{peer}")
-def api_messages(iid: str, peer: str):
-    return {"messages": store.list_messages(iid, peer)}
-
-
-# Largest file accepted as picked: a camera original is often several megabytes and is
-# converted and shrunk here to fit the line's limit (mms.fit_attachments).
-MMS_UPLOAD_LIMIT = 25 * 1024 * 1024
+def api_messages(iid: str, peer: str, limit: int | None = None):
+    return {"messages": store.list_messages(iid, peer, limit)}
 
 
 async def _mms_line(iid: str) -> tuple[dict, dict]:
@@ -6670,13 +6578,6 @@ async def _mms_line(iid: str) -> tuple[dict, dict]:
     if not settings.get("configured"):
         raise HTTPException(409, "no MMSC is known for this line's carrier")
     return inst, settings
-
-
-# Largest of the fields that travel with an attachment -- the text, subject and recipients.
-# This is all starlette's ``max_part_size`` bounds: a file part is streamed straight to a
-# spooled temporary file with no limit of its own, so passing the upload limit here raised the
-# ceiling on the fields and did nothing whatever for the files.
-MMS_FIELD_LIMIT = 256 * 1024
 
 
 class _BodyTooLarge(Exception):
@@ -6699,7 +6600,7 @@ def _spool_upload(*args, **kwargs):
 starlette_formparsers.SpooledTemporaryFile = _spool_upload
 
 
-def _limited_request(request: Request, limit: int) -> Request:
+def _limited_request(request: Request, limit: int | None) -> Request:
     """The request with its body held to `limit` bytes as it is read.
 
     A file part is measured only once it has been spooled to disk, which is too late to be a
@@ -6708,6 +6609,8 @@ def _limited_request(request: Request, limit: int) -> Request:
     counted as the parser pulls them off the connection, and reading stops at the first chunk
     that goes past the limit; starlette then closes the temporary files it had begun. A
     declared length that is already too large is refused before anything is read."""
+    if limit is None:
+        return request
     declared = request.headers.get("content-length")
     if declared is not None:
         try:
@@ -6734,11 +6637,11 @@ def _too_large(limit: int) -> HTTPException:
     return HTTPException(413, f"the request is larger than {limit // (1024 * 1024)} MB")
 
 
-async def _mms_form(request: Request, *, files: int, limit: int):
+async def _mms_form(request: Request, *, files: int | float, limit: int | None = None):
     limited = _limited_request(request, limit)
     try:
-        return await limited.form(max_files=files, max_fields=40,
-                                  max_part_size=MMS_FIELD_LIMIT)
+        return await limited.form(max_files=files, max_fields=float("inf"),
+                                  max_part_size=float("inf"))
     except _BodyTooLarge:
         raise _too_large(limit) from None
     except Exception as exc:  # noqa
@@ -6747,10 +6650,7 @@ async def _mms_form(request: Request, *, files: int, limit: int):
 
 
 async def _read_upload(upload) -> dict:
-    data = await upload.read(MMS_UPLOAD_LIMIT + 1)
-    if len(data) > MMS_UPLOAD_LIMIT:
-        raise HTTPException(413, f"{upload.filename or 'the file'} is larger than "
-                                 f"{MMS_UPLOAD_LIMIT // (1024 * 1024)} MB")
+    data = await upload.read()
     return {"name": upload.filename or "", "content_type": upload.content_type or "",
             "data": data}
 
@@ -6760,14 +6660,8 @@ def _recipient_list(value) -> list[str]:
 
 
 def _staged_ids(values) -> list[str]:
-    """The staged attachments a request names, refused when there are more than a line can
-    hold. Every id is loaded into memory to be fitted, so an unbounded list is a way to ask
-    the gateway to read the same 25 MB upload a thousand times over."""
-    ids = [str(i) for i in values or [] if str(i)]
-    if len(ids) > mms_staging.MAX_PER_LINE:
-        raise HTTPException(400, f"at most {mms_staging.MAX_PER_LINE} attachments can be sent "
-                                 f"in one request")
-    return ids
+    """Preserve the requested attachments without loading duplicate ids repeatedly."""
+    return list(dict.fromkeys(str(i) for i in values or [] if str(i)))
 
 
 @app.post("/api/instances/{iid}/mms/attachments")
@@ -6776,7 +6670,7 @@ async def api_mms_attachment_add(iid: str, request: Request):
     -- a format the gateway will not send is refused here, not at sending time -- and kept
     as the original until the MMS is sent or the attachment removed."""
     await _mms_line(iid)
-    form = await _mms_form(request, files=1, limit=MMS_UPLOAD_LIMIT + MMS_FIELD_LIMIT)
+    form = await _mms_form(request, files=1)
     try:
         upload = form.get("file")
         if not hasattr(upload, "read"):
@@ -6788,11 +6682,8 @@ async def api_mms_attachment_add(iid: str, request: Request):
     _checked, problem = await asyncio.to_thread(mms.check_attachments, [item], convert=True)
     if problem:
         raise HTTPException(422, problem)
-    try:
-        meta = await asyncio.to_thread(mms_staging.stage, iid, item["name"],
-                                       item["content_type"], item["data"])
-    except OverflowError as exc:
-        raise HTTPException(409, str(exc)) from None
+    meta = await asyncio.to_thread(mms_staging.stage, iid, item["name"],
+                                   item["content_type"], item["data"])
     return {"ok": True, "attachment": meta}
 
 
@@ -6811,7 +6702,7 @@ async def api_mms_attachments_fit(iid: str, body: dict):
         raise HTTPException(404, f"no such attachment: {exc.args[0]}") from None
     messages, problem, summary = await asyncio.to_thread(
         mms.plan_messages, items, str(body.get("text") or ""),
-        str(body.get("subject") or "").strip()[:80], _recipient_list(body.get("to")), settings,
+        str(body.get("subject") or "").strip(), _recipient_list(body.get("to")), settings,
         split=bool(body.get("split")))
     fitted = [part for message in messages for part in message["attachments"]]
     for attachment_id, part, entry in zip(ids, fitted, summary.get("attachments") or []):
@@ -6854,14 +6745,11 @@ async def api_mms_send(iid: str, request: Request):
     once with the stored messages ("message" is the first); the upload to the MMSC can take
     minutes over the modem and is reported over the websocket."""
     _inst, settings = await _mms_line(iid)
-    # Attachments sent directly, rather than staged first, are held to the same budget the
-    # staging area gives a line: one request can never carry more than the line may hold.
-    form = await _mms_form(request, files=mms_staging.MAX_PER_LINE,
-                           limit=mms_staging.MAX_BYTES_PER_LINE + MMS_FIELD_LIMIT)
+    form = await _mms_form(request, files=float("inf"))
     try:
         recipients = _recipient_list(form.get("to"))
         text = str(form.get("text") or "")
-        subject = str(form.get("subject") or "").strip()[:80]
+        subject = str(form.get("subject") or "").strip()
         split = str(form.get("split") or "").lower() in ("1", "true", "yes")
         staged_ids = _staged_ids(form.getlist("attachment_ids"))
         try:
@@ -6991,7 +6879,7 @@ async def api_mms_settings_save(iid: str, body: dict):
             clean[key] = value
         elif key == "max_size":
             try:
-                clean[key] = max(30 * 1024, min(5 * 1024 * 1024, int(value)))
+                clean[key] = max(1, int(value))
             except (TypeError, ValueError):
                 raise HTTPException(422, "max_size must be a number of bytes") from None
         else:
@@ -7331,7 +7219,6 @@ async def api_allowance_query(iid: str, body: dict):
 
 # ----------------------------- Number keeping -----------------------------
 KEEPALIVE_ACTIONS = {"sms", "balance_watch"}
-KEEPALIVE_MAX_INTERVAL_DAYS = 365
 
 
 def _local_tz() -> ZoneInfo:
@@ -7384,9 +7271,9 @@ def _clean_keepalive(body: dict) -> dict:
         interval = 30 if raw_interval in (None, "") else int(raw_interval)
     except (TypeError, ValueError):
         raise HTTPException(422, "interval_days must be a number") from None
-    if not 1 <= interval <= KEEPALIVE_MAX_INTERVAL_DAYS:
+    if interval < 1:
         raise HTTPException(
-            422, f"interval_days must be between 1 and {KEEPALIVE_MAX_INTERVAL_DAYS}")
+            422, "interval_days must be positive")
     enabled = 1 if body.get("enabled") else 0
     sms_to = str(body.get("sms_to") or "").strip()
     sms_body = str(body.get("sms_body") or "").strip()
@@ -7396,8 +7283,6 @@ def _clean_keepalive(body: dict) -> dict:
             raise HTTPException(422, "a chargeable SMS needs a valid recipient number")
         if not sms_body:
             raise HTTPException(422, "a chargeable SMS needs a body")
-    if len(sms_body) > 160:
-        raise HTTPException(422, "keepalive SMS body must be 160 characters or fewer")
     clean = {"enabled": enabled, "action": action, "sms_to": sms_to, "sms_body": sms_body,
              "verify_charge": 1 if body.get("verify_charge", True) else 0,
              "threshold": threshold, "interval_days": interval}
@@ -7675,8 +7560,7 @@ def api_keepalive_save(iid: str, body: dict):
 
 @app.get("/api/keepalive/summary")
 async def api_keepalive_summary():
-    """One aggregate for the whole page: at most ten lines, so a per-line fan-out of four
-    requests each would be pure overhead."""
+    """Aggregate number-keeping state without a separate HTTP request for each line."""
     now = int(time.time())
     rows = []
     for inst in cfg.list_instances():

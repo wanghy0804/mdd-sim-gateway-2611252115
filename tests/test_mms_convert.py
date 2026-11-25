@@ -358,32 +358,24 @@ class StagingTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             mms_staging.load("1", [meta["id"]])
 
-    def test_a_line_holds_a_bounded_number_and_old_uploads_are_swept(self):
+    def test_many_uploads_are_kept_and_expired_uploads_are_swept(self):
         ids = [mms_staging.stage("1", f"{i}.jpg", "image/jpeg", b"x")["id"]
-               for i in range(mms_staging.MAX_PER_LINE)]
-        with self.assertRaises(OverflowError):
-            mms_staging.stage("1", "one-more.jpg", "image/jpeg", b"x")
+               for i in range(30)]
+        self.assertEqual(len(mms_staging.list_ids("1")), 30)
         self.assertEqual(mms_staging.sweep(), 0)
         self.assertEqual(mms_staging.sweep(now=time.time() + mms_staging.TTL_SECONDS + 1),
                          len(ids))
         self.assertEqual(mms_staging.list_ids("1"), [])
 
 
-    def test_the_staging_area_has_a_budget_per_line_and_one_for_the_gateway(self):
-        with patch.object(mms_staging, "MAX_BYTES_PER_LINE", 4096), \
-                patch.object(mms_staging, "MAX_BYTES_TOTAL", 6000):
-            first = mms_staging.stage("1", "a.jpg", "image/jpeg", b"x" * 3000)
-            with self.assertRaises(OverflowError) as refused:
-                mms_staging.stage("1", "b.jpg", "image/jpeg", b"x" * 3000)
-            self.assertIn("this line", str(refused.exception))
-            mms_staging.stage("2", "c.jpg", "image/jpeg", b"y" * 2000)
-            with self.assertRaises(OverflowError) as refused:
-                mms_staging.stage("3", "d.jpg", "image/jpeg", b"z" * 2000)
-            self.assertIn("gateway", str(refused.exception))
-            # An abandoned draft is swept before the room is declared full.
-            old = time.time() - mms_staging.TTL_SECONDS - 1
-            os.utime(Path(self.temp.name, "mms-staging", "1", first["id"]), (old, old))
-            self.assertTrue(mms_staging.stage("1", "e.jpg", "image/jpeg", b"x" * 3000)["id"])
+    def test_staging_has_no_line_or_gateway_byte_budget(self):
+        first = mms_staging.stage("1", "a.jpg", "image/jpeg", b"x")
+        original = Path(self.temp.name, "mms-staging", "1", first["id"], "original")
+        with original.open("r+b") as handle:
+            handle.truncate(300 * 1024 * 1024)
+        for line in ("1", "2"):
+            item = mms_staging.stage(line, "b.jpg", "image/jpeg", b"y")
+            self.assertEqual(mms_staging.load(line, [item["id"]])[0]["data"], b"y")
 
 
 class FitEndpointTests(StagingTests):
@@ -403,18 +395,10 @@ class FitEndpointTests(StagingTests):
         self.assertEqual(content_type, "image/jpeg")
         self.assertEqual(os.path.getsize(path), entry["size"])
 
-    def test_more_attachments_than_a_line_can_hold_are_refused(self):
-        # Each id is loaded into memory to be fitted, so a long list -- the same upload named
-        # over and over will do -- is a way to ask for gigabytes.
-        meta = mms_staging.stage("1", "IMG_1.jpg", "image/jpeg", b"x")
-        settings = {"enabled": True, "configured": True, "max_size": 150 * 1024}
-        ids = [meta["id"]] * (mms_staging.MAX_PER_LINE + 1)
-        with patch.object(main.cfg, "get_instance", return_value={"id": "1"}), \
-                patch.object(main.mms_transport, "resolve_settings", return_value=settings):
-            with self.assertRaises(main.HTTPException) as refused:
-                asyncio.run(main.api_mms_attachments_fit("1", {"ids": ids}))
-        self.assertEqual(refused.exception.status_code, 400)
-        self.assertIn("at most", refused.exception.detail)
+    def test_attachment_ids_have_no_count_limit_and_duplicates_are_not_reloaded(self):
+        ids = [f"{i:016x}" for i in range(100)]
+        self.assertEqual(main._staged_ids(ids + ids), ids)
+
 
     def test_split_sends_are_submitted_in_order(self):
         order = []
@@ -491,17 +475,26 @@ class UploadLimitTests(unittest.TestCase):
         request, _ = self.request(self.body(("text", None, b"hi")), declared="x")
         self.assertEqual(self.refused(request).status_code, 400)
 
-    def test_the_field_and_file_limits_still_hold(self):
-        # max_part_size bounds only the fields starlette keeps in memory; handing it the
-        # upload limit raised the ceiling on those and left the files unbounded.
-        self.assertLess(main.MMS_FIELD_LIMIT, main.MMS_UPLOAD_LIMIT)
-        big = main.MMS_FIELD_LIMIT + 1
-        request, _ = self.request(self.body(("text", None, b"x" * big)))
-        self.assertEqual(self.refused(request, limit=2 * big).status_code, 413)
+    def test_fields_have_no_size_or_count_limit_but_single_upload_shape_is_checked(self):
+        request, _ = self.request(self.body(("text", None, b"x" * 300_000)))
+        form = self.form(request, limit=None)
+        self.assertEqual(len(form["text"]), 300_000)
+        asyncio.run(form.close())
         request, _ = self.request(self.body(("file", "a.bin", b"a"), ("file", "b.bin", b"b")))
         self.assertEqual(self.refused(request, files=1).status_code, 422)
-        request, _ = self.request(self.body(*[(f"f{i}", None, b"v") for i in range(41)]))
-        self.assertEqual(self.refused(request).status_code, 422)
+        request, _ = self.request(self.body(*[(f"f{i}", None, b"v") for i in range(50)]))
+        form = self.form(request, limit=None)
+        self.assertEqual(len(form), 50)
+        asyncio.run(form.close())
+
+    def test_upload_above_the_previous_25mb_limit_is_preserved(self):
+        from starlette.datastructures import UploadFile
+        import io
+        payload = b"x" * (25 * 1024 * 1024 + 1)
+        upload = UploadFile(io.BytesIO(payload), filename="large.bin")
+        self.assertEqual(asyncio.run(main._read_upload(upload))["data"], payload)
+        asyncio.run(upload.close())
+
 
     def test_a_large_upload_is_spooled_under_the_data_directory_not_tmp(self):
         # In the control container /tmp is a 32 MB tmpfs; one /mms/send request may carry

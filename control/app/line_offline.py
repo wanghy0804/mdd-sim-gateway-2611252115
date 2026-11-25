@@ -29,8 +29,6 @@ DOWN = "down"
 IGNORE = "ignore"
 
 DEFAULT_MINUTES = 10
-MIN_MINUTES = 1
-MAX_MINUTES = 1440
 
 # A persisted start time further back than this is taken to be a clock error, not an outage.
 _MAX_PLAUSIBLE_SECONDS = 30 * 86400
@@ -41,7 +39,7 @@ def threshold_seconds(settings: dict) -> float:
         minutes = int(settings.get("line_offline_notify_minutes", DEFAULT_MINUTES))
     except (TypeError, ValueError):
         minutes = DEFAULT_MINUTES
-    return float(max(MIN_MINUTES, min(MAX_MINUTES, minutes)) * 60)
+    return float(max(0, minutes) * 60)
 
 
 def restore(saved) -> dict[str, dict]:

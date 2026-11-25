@@ -538,6 +538,19 @@ modem.3gpp.registration-state : unknown
                                    desired_devices)
         return processes
 
+    def test_more_than_sixty_four_modems_get_reader_ports(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            app = Orchestrator(root / "data", root, dry_run=False)
+            app.root.mkdir(parents=True)
+            modems = [{"id": f"modem-{i}", "name": str(i), "tty": f"/dev/test-{i}"}
+                      for i in range(65)]
+            self.reconcile(app, modems, {}, root / "readers.conf")
+            assignments = json.loads(app.hw_state_path.read_text())["assignments"]
+            ports = [item["base_port"] for item in assignments.values()]
+            self.assertEqual(len(set(ports)), 65)
+            self.assertTrue(all(1 <= port <= 65533 for port in ports))
+
     def test_the_card_bridge_survives_turning_vowifi_off(self):
         """Reading the SIM is what lets a line exist at all, and the VoWiFi switch stays
         disabled until one does — so a bridge that followed that switch deadlocked every
@@ -1405,10 +1418,11 @@ class DeviceDisplayNameTests(unittest.IsolatedAsyncioTestCase):
                                 HARDWARE=str(Path(temp) / "devices-hardware.json")), \
                     patch.object(main, "_unified_devices", new=AsyncMock(return_value=[device])), \
                     patch.object(main.hub, "broadcast", new=AsyncMock()):
-                await main.api_device_name("reader-old", {"display_name": " Desk reader "})
+                long_name = "Desk reader " * 20
+                await main.api_device_name("reader-old", {"display_name": long_name})
                 await main.api_device_hardware("reader-old", {"imei": "490154203237518"})
                 record = device_state.hardware()["reader-old"]
-                self.assertEqual(record["display_name"], "Desk reader")
+                self.assertEqual(record["display_name"], long_name.strip())
                 self.assertEqual(record["name"], raw_name)
                 self.assertEqual(record["imei"], "490154203237518")
 
@@ -1416,7 +1430,7 @@ class DeviceDisplayNameTests(unittest.IsolatedAsyncioTestCase):
                     "reader-new": {"name": raw_name, "reader_port": "1-3"}})
                 self.assertEqual(moved, [("reader-old", "reader-new")])
                 self.assertEqual(device_state.hardware()["reader-new"]["display_name"],
-                                 "Desk reader")
+                                 long_name.strip())
 
     async def test_name_validation_and_missing_device(self):
         with patch.object(main, "_unified_devices", new=AsyncMock(return_value=[])):

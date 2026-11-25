@@ -50,6 +50,11 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((own["source"], own["apn"], own["proxy"]), ("line", "wap", ""))
         self.assertFalse(own["auto_download"])
 
+    def test_mms_size_is_not_clamped_to_the_old_range(self):
+        for size in (1024, 10 * 1024 * 1024):
+            settings = t.resolve_settings({"mms": {"max_size": size}}, provider_path=str(self.db))
+            self.assertEqual(settings["max_size"], size)
+
     def test_proxy_parsing(self):
         self.assertEqual(t.parse_proxy("192.0.2.10:8070"), ("192.0.2.10", 8070))
         self.assertEqual(t.parse_proxy("http://proxy.example.test:3128"),
